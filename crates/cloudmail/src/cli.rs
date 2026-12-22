@@ -81,6 +81,8 @@ pub enum Command {
     Reply(ReplyArgs),
     /// Forward a message, or a whole thread, with its attachments
     Forward(ForwardArgs),
+    /// Send a local Markdown draft file with YAML frontmatter
+    Send(SendArgs),
     /// Write a message without sending it: a draft you read, change and send, here or in the app
     #[command(subcommand)]
     Draft(DraftCommand),
@@ -91,6 +93,8 @@ pub enum Command {
     /// Download the original .eml of a received message
     Raw(RawArgs),
 
+    /// Mirror threads to local Markdown files (1-way read-only)
+    Sync(SyncArgs),
     /// Stream new and updated threads as they arrive
     Watch(WatchArgs),
     /// Fetch unread Inbox threads and pending Screener senders in one call (for status bars)
@@ -689,6 +693,44 @@ pub struct RawArgs {
     /// Write to a file instead of stdout
     #[arg(long, short = 'o')]
     pub output: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct SendArgs {
+    /// Path to a Markdown draft file with YAML frontmatter (e.g. ~/Mail/Cloudmail/Drafts/reply.md)
+    #[arg(value_name = "DRAFT_FILE")]
+    pub file: PathBuf,
+    /// Confirm sending without prompting (required when not on a terminal)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Validate and show the parsed send payload without sending or removing the file
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Keep the draft file on disk after sending (default: remove after confirmed send)
+    #[arg(long)]
+    pub keep: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct SyncArgs {
+    /// Directory for the Markdown mirror (default: ~/Mail/Cloudmail)
+    #[arg(long, value_name = "PATH")]
+    pub dir: Option<PathBuf>,
+    /// Folder to mirror (default: all)
+    #[arg(long, short = 'f', value_enum, default_value_t = Folder::All)]
+    pub folder: Folder,
+    /// Maximum number of threads to mirror
+    #[arg(long, short = 'n', default_value_t = 100)]
+    pub limit: u32,
+    /// Stay running and refresh mirrored files as mail arrives or changes
+    #[arg(long)]
+    pub follow: bool,
+    /// Seconds between checks when --follow runs against a worker without push
+    #[arg(long, default_value_t = 30, hide = true)]
+    pub interval: u64,
+    /// Stop after this many sync cycles when --follow is set (for testing)
+    #[arg(long, hide = true)]
+    pub max_polls: Option<u64>,
 }
 
 #[derive(Args, Debug)]

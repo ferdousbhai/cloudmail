@@ -161,6 +161,14 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "send",
+        &[
+            "cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --dry-run",
+            "cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --yes",
+            "cloudmail send draft.md --yes --keep",
+        ],
+    ),
+    (
         "draft",
         &[
             "cloudmail draft create --to alice@example.com --subject \"Lunch?\" -m \"Tuesday at noon?\"",
@@ -231,6 +239,14 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         &[
             "cloudmail raw m_21ea6d84119b4163b19e > message.eml",
             "cloudmail raw m_21ea6d84119b4163b19e -o message.eml",
+        ],
+    ),
+    (
+        "sync",
+        &[
+            "cloudmail sync",
+            "cloudmail sync --dir ~/Mail/Cloudmail --folder inbox --limit 50",
+            "cloudmail sync --follow",
         ],
     ),
     (
@@ -438,6 +454,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("reply", "Reply to a thread"),
             ("forward", "Forward a message or a thread, with its files"),
             ("compose", "Write and send a new message"),
+            ("send", "Send a local Markdown draft file with YAML frontmatter"),
             ("draft", "Write a message without sending it"),
             ("screener", "Decide who gets to email you"),
         ],
@@ -452,6 +469,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("starred", "List starred threads"),
             ("attachment", "List and save files from a thread"),
             ("raw", "Download a message's original .eml"),
+            ("sync", "Mirror threads to local Markdown files (1-way read-only)"),
             ("watch", "Stream new and updated threads as they arrive"),
             (
                 "bar",
@@ -747,8 +765,8 @@ const OUTPUT_TOPIC: &str = r#"When stdout is piped, every command prints one JSO
 - `--json` forces the envelope on a terminal; `--styled` forces human text when piped.
 - `--markdown` prints Markdown for another document: a table for a list of threads (inbox, search, …), a
   document for `thread read`. Other commands print their usual text.
-- Two exceptions: `cloudmail watch` streams one JSON object per line (JSONL), and `cloudmail skill`
-  prints its SKILL.md as plain markdown; neither has an envelope.
+- Two exceptions: `cloudmail watch` (and `cloudmail sync --follow`) stream one JSON object per line (JSONL),
+  and `cloudmail skill` prints its SKILL.md as plain markdown; neither has an envelope.
 "#;
 
 const EXIT_CODES_TOPIC: &str = r#"A command exits 0 when it did what it was asked and 1 on any failure. The error goes to stderr, never stdout: as
@@ -960,6 +978,22 @@ once on stderr; `cloudmail setup` updates it:
     # {"event":"updated","thread":{"id":"t_…","folder":"archive","unread":false,…}}
     # {"event":"deleted","id":"t_…","folder":"inbox","at":1761280900000}
 
+File-first local Markdown mirror and draft files:
+
+    cloudmail sync --json                                  # mirrors threads to ~/Mail/Cloudmail (0700 dirs, 0600 files)
+    cloudmail sync --dir ~/Mail/Cloudmail --folder inbox --limit 50
+    cloudmail sync --follow                                # initial sync, then live refresh over /api/watch
+    cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --dry-run --json
+    cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --yes  # sends and removes the draft file (--keep retains it)
+
+`cloudmail sync` writes a 1-way read-only mirror under `~/Mail/Cloudmail/<folder>/<YYYY-MM-DD>-<slug>-<tid>.md`,
+writes `_status.json`, creates `Drafts/`, and removes stale thread files when threads move or are deleted (never
+touching `Drafts/`). Each thread file starts with YAML frontmatter (`id`, `folder`, `subject`, `from`, `to`, `date`,
+`unread`, `starred`, `labels`, `auth_verified`, plus `reply_notes` when non-empty) followed by plain-text messages.
+`cloudmail send <draft.md>` reads YAML frontmatter (`to:` required unless `reply_to:` is set, optional `cc:`, `bcc:`,
+`from:`, `subject:`, `reply_to:`, `reply_all:`, `no_quote:`, `attach:`) and sends the Markdown/plain-text body after
+`---`. Off a terminal it requires `--yes` (except `--dry-run`); on send failure the draft file is left untouched.
+
 ## Search
 
 Search takes words, refinements, or both: `--from`, `--to`, `--subject`, `--exact "a phrase"`, `--any "one of
@@ -974,7 +1008,7 @@ spreadsheets|presentations|media|zip_files`, `--starred` and `--label <name>`. A
 ## Environment
 
 {ENVIRONMENT}
-Destructive commands (`thread delete`, `draft delete`, `label delete`, `mailbox remove`, `mcp revoke`) need `--yes` when not on a terminal.
+Destructive or file-sending commands (`send`, `thread delete`, `draft delete`, `label delete`, `mailbox remove`, `mcp revoke`) need `--yes` when not on a terminal.
 `cloudmail commands --json` lists every command, flag and example; `cloudmail skill install` installs
 a short agent skill for Claude Code, Codex and others.
 "#;

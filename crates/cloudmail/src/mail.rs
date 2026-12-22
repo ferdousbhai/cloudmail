@@ -568,61 +568,66 @@ pub(crate) fn sent_response(resp: &cloudmail_api::SendResponse, mut summary: Str
     Ok(Response::new(resp, summary).ids(ids).crumbs(crumbs))
 }
 
-fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> CliResult {
+pub(crate) fn preview_send(ctx: &Ctx, req: &SendRequest) -> CliResult {
     let to_text = req.to.join(", ");
-    if dry_run {
-        // A preview needs no worker, but one that couldn't be sent says so.
-        cloudmail_api::client::check_limit(&req.attachments)?;
-        let unconfigured = ctx.client().err();
-        let mut summary = format!(
-            "Would send \"{}\" to {to_text}{} (dry run)",
-            req.subject,
-            with_attachments(req.attachments.len())
-        );
-        if unconfigured.is_some() {
-            summary.push_str("; nothing can be sent until cloudmail is connected (`cloudmail connect <invite link>` or `cloudmail setup`)");
-        }
-        let files: Vec<String> = req
+    // A preview needs no worker, but one that couldn't be sent says so.
+    cloudmail_api::client::check_limit(&req.attachments)?;
+    let unconfigured = ctx.client().err();
+    let mut summary = format!(
+        "Would send \"{}\" to {to_text}{} (dry run)",
+        req.subject,
+        with_attachments(req.attachments.len())
+    );
+    if unconfigured.is_some() {
+        summary.push_str("; nothing can be sent until cloudmail is connected (`cloudmail connect <invite link>` or `cloudmail setup`)");
+    }
+    let files: Vec<String> = req
+        .attachments
+        .iter()
+        .map(|a| format!("{} ({}, {})", a.filename, human_size(a.size() as i64), a.mime_type))
+        .collect();
+    let human = format!(
+        "From: {}\nTo: {to_text}{}{}\nSubject: {}{}\n\n{}\n\n{summary}",
+        req.from.as_deref().unwrap_or("(default mailbox)"),
+        if req.cc.is_empty() {
+            String::new()
+        } else {
+            format!("\nCc: {}", req.cc.join(", "))
+        },
+        if req.bcc.is_empty() {
+            String::new()
+        } else {
+            format!("\nBcc: {}", req.bcc.join(", "))
+        },
+        req.subject,
+        if files.is_empty() {
+            String::new()
+        } else {
+            format!("\nAttachments: {}", files.join(", "))
+        },
+        req.text.trim_end()
+    );
+    // Files are listed by name, type and size rather than carried whole in the preview.
+    let mut request = serde_json::to_value(req).unwrap_or_default();
+    if !req.attachments.is_empty() {
+        request["attachments"] = req
             .attachments
             .iter()
-            .map(|a| format!("{} ({}, {})", a.filename, human_size(a.size() as i64), a.mime_type))
+            .map(|a| json!({ "filename": a.filename, "mime_type": a.mime_type, "size": a.size() }))
             .collect();
-        let human = format!(
-            "From: {}\nTo: {to_text}{}{}\nSubject: {}{}\n\n{}\n\n{summary}",
-            req.from.as_deref().unwrap_or("(default mailbox)"),
-            if req.cc.is_empty() {
-                String::new()
-            } else {
-                format!("\nCc: {}", req.cc.join(", "))
-            },
-            if req.bcc.is_empty() {
-                String::new()
-            } else {
-                format!("\nBcc: {}", req.bcc.join(", "))
-            },
-            req.subject,
-            if files.is_empty() {
-                String::new()
-            } else {
-                format!("\nAttachments: {}", files.join(", "))
-            },
-            req.text.trim_end()
-        );
-        // Files are listed by name, type and size rather than carried whole in the preview.
-        let mut request = serde_json::to_value(&req).unwrap_or_default();
-        if !req.attachments.is_empty() {
-            request["attachments"] = req
-                .attachments
-                .iter()
-                .map(|a| json!({ "filename": a.filename, "mime_type": a.mime_type, "size": a.size() }))
-                .collect();
-        }
-        let mut resp = Response::new(json!({ "dry_run": true, "request": request }), summary).human(human);
-        if let Some(e) = unconfigured {
-            resp = resp.meta("warnings", [json!({ "code": e.code, "message": e.message })]);
-        }
-        return Ok(resp);
     }
+    let mut resp = Response::new(json!({ "dry_run": true, "request": request }), summary).human(human);
+    if let Some(e) = unconfigured {
+        resp = resp.meta("warnings", [json!({ "code": e.code, "message": e.message })]);
+    }
+    Ok(resp)
+}
+
+fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> CliResult {
+    if dry_run {
+        return preview_send(ctx, &req);
+    }
+    let to_text = req.to.join(", ");
     let resp = ctx.client()?.send(&req)?;
     let summary = format!(
         "Sent \"{}\" to {to_text}{}",
@@ -1065,7 +1070,7 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
 
 /// How long a watcher waits before connecting again after `failures` connections in a row ended early: not at all
 /// after the first, then 1, 2, 4… seconds, a minute at most.
-fn backoff(failures: u32) -> Duration {
+pub(crate) fn backoff(failures: u32) -> Duration {
     Duration::from_secs(match failures {
         0 | 1 => 0,
         n => (1u64 << (n - 2).min(6)).min(60),
@@ -1204,7 +1209,7 @@ fn emit_updated(t: &ThreadSummary, machine: bool) {
     }
 }
 
-fn write_watch_line(line: &str) {
+pub(crate) fn write_watch_line(line: &str) {
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
         std::process::exit(exit::OK); // reader went away

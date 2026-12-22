@@ -11,6 +11,7 @@ mod output;
 mod render;
 mod setup;
 mod sources;
+mod sync;
 mod web;
 
 use clap::{CommandFactory, FromArgMatches};
@@ -172,9 +173,11 @@ fn dispatch(ctx: &Ctx, command: Option<Command>) -> CliResult {
         Command::Senders(a) => mail::senders(ctx, &a),
         Command::Compose(a) => mail::compose(ctx, &a),
         Command::Reply(a) => mail::reply(ctx, &a),
+        Command::Send(a) => sync::send(ctx, &a),
         Command::Draft(d) => drafts::draft(ctx, d),
         Command::Attachment(a) => mail::attachment(ctx, a),
         Command::Raw(a) => mail::raw(ctx, &a),
+        Command::Sync(a) => sync::sync(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Bar(a) => mail::bar(ctx, &a),
         Command::Mailbox(m) => admin::mailbox(ctx, m),

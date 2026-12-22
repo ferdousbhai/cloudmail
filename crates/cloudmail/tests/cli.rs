@@ -3414,3 +3414,474 @@ fn bar_uses_single_boot_request_and_falls_back_cleanly_on_older_workers() {
     assert_eq!(v["data"]["inbox"].as_array().unwrap().len(), 2);
     assert!(v["data"]["screener"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn sync_mirrors_threads_to_private_markdown_with_status_and_drafts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let m = mock(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", p) if p.starts_with("/api/threads?") => {
+            let mut t1 = thread_summary("t_1", "inbox", 1_709_251_199_000);
+            t1["subject"] = json!("Order #42");
+            t1["starred"] = json!(true);
+            t1["labels"] = json!([{ "id": "l_1", "name": "VIP", "color": "#112233" }]);
+            let mut t2 = thread_summary("t_2", "archive", 1_709_078_400_000);
+            t2["subject"] = json!("Welcome aboard");
+            t2["unread"] = json!(false);
+            ok(json!({ "threads": [t1, t2] }))
+        }
+        ("GET", "/api/threads/t_1") => {
+            let mut d = detail();
+            d["thread"]["subject"] = json!("Order #42");
+            d["thread"]["starred"] = json!(true);
+            d["thread"]["last_at"] = json!(1_709_251_199_000i64);
+            d["thread"]["labels"] = json!([{ "id": "l_1", "name": "VIP", "color": "#112233" }]);
+            d["messages"][0]["html"] = json!("<script>alert(1)</script><p>Where is <b>it</b>?</p>");
+            d["reply_notes"] = json!("Warm and brief.\nSign: Support");
+            ok(d)
+        }
+        ("GET", "/api/threads/t_2") => ok(json!({
+            "thread": {
+                "id": "t_2", "subject": "Welcome aboard", "folder": "archive", "snippet": "hello",
+                "from": { "name": "Ann", "email": "ann@example.com" }, "to_address": "hi@example.com",
+                "message_count": 1, "unread": false, "has_attachments": false, "last_at": 1_709_078_400_000i64
+            },
+            "messages": [{
+                "id": "m_2", "thread_id": "t_2", "outgoing": false,
+                "from": { "name": "Ann", "email": "ann@example.com" },
+                "to": [{ "name": "Me", "email": "hi@example.com" }],
+                "cc": [], "reply_to": [],
+                "subject": "Welcome aboard", "date": 1_709_078_400_000i64,
+                "text": "Glad you are here.", "html": null, "attachments": [],
+                "auth": { "verified": true, "dmarc": "pass" }
+            }]
+        })),
+        _ => default_handler(r),
+    });
+
+    let root = temp_home("sync-mirror");
+    let mirror = root.join("mirror");
+    let sources = root.join("ghost_sources.jsonl");
+    let mirror_s = mirror.to_str().unwrap();
+    let sources_s = sources.to_str().unwrap();
+
+    let out = cloudmail_env(
+        &m,
+        &["sync", "--dir", mirror_s, "--json"],
+        None,
+        &[("GHOST_SOURCES", Some(sources_s))],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!sources.exists(), "sync must never write GHOST_SOURCES");
+
+    let v = json_out(&out);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["threads"], 2);
+    assert_eq!(v["data"]["written"], 2);
+    assert_eq!(v["data"]["removed"], 0);
+    assert_eq!(v["data"]["folder"], "all");
+    assert_eq!(v["meta"]["folder"], "all");
+    assert!(!v["breadcrumbs"].as_array().unwrap().is_empty());
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&mirror), 0o700);
+    assert_eq!(mode(&mirror.join("Drafts")), 0o700);
+    assert_eq!(mode(&mirror.join("inbox")), 0o700);
+    assert_eq!(mode(&mirror.join("archive")), 0o700);
+
+    let status_path = mirror.join("_status.json");
+    assert_eq!(mode(&status_path), 0o600);
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
+    assert_eq!(status["folder"], "all");
+    assert_eq!(status["threads"], 2);
+    assert_eq!(status["written"], 2);
+    assert_eq!(status["removed"], 0);
+    assert!(status["synced_at"].as_str().unwrap().ends_with('Z'));
+
+    let f1 = mirror.join("inbox").join("2024-02-29-order-42-t_1.md");
+    let f2 = mirror.join("archive").join("2024-02-28-welcome-aboard-t_2.md");
+    assert_eq!(mode(&f1), 0o600);
+    assert_eq!(mode(&f2), 0o600);
+
+    let md1 = std::fs::read_to_string(&f1).unwrap();
+    assert!(md1.starts_with("---\nid: \"t_1\"\nfolder: \"inbox\"\n"), "{md1}");
+    assert!(md1.contains("subject: \"Order #42\"\n"), "{md1}");
+    assert!(md1.contains("from: \"Joe <joe@x.com>\"\n"), "{md1}");
+    assert!(md1.contains("to: \"support@example.org\"\n"), "{md1}");
+    assert!(md1.contains("date: \"2024-02-29T23:59:59Z\"\n"), "{md1}");
+    assert!(md1.contains("unread: true\nstarred: true\n"), "{md1}");
+    assert!(md1.contains("labels: [\"VIP\"]\n"), "{md1}");
+    assert!(md1.contains("auth_verified: false\n"), "{md1}");
+    assert!(
+        md1.contains("reply_notes: \"Warm and brief.\\nSign: Support\"\n"),
+        "{md1}"
+    );
+    assert!(md1.contains("Where is it?"), "{md1}");
+    assert!(
+        !md1.contains("<script>") && !md1.contains("<b>") && !md1.contains("test-token"),
+        "{md1}"
+    );
+
+    let md2 = std::fs::read_to_string(&f2).unwrap();
+    assert!(md2.contains("auth_verified: true\n"), "{md2}");
+    assert!(!md2.contains("reply_notes:"), "{md2}");
+    assert!(md2.contains("Glad you are here."), "{md2}");
+
+    // Second sync with identical state writes nothing.
+    let v2 = json_out(&cloudmail(&m, &["sync", "--dir", mirror_s, "--json"], None));
+    assert_eq!(v2["data"]["threads"], 2);
+    assert_eq!(v2["data"]["written"], 0);
+    assert_eq!(v2["data"]["removed"], 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sync_removes_stale_files_on_move_and_delete_while_preserving_drafts() {
+    let state = Arc::new(Mutex::new(vec![
+        thread_summary("t_1", "inbox", 1_709_251_199_000),
+        thread_summary("t_2", "inbox", 1_709_078_400_000),
+    ]));
+    let store = state.clone();
+    let m = mock(move |r| {
+        let list = store.lock().unwrap();
+        match (r.method.as_str(), r.path.as_str()) {
+            ("GET", p) if p.starts_with("/api/threads?") => ok(json!({ "threads": *list })),
+            ("GET", p) if p.starts_with("/api/threads/") => {
+                let id = p.trim_start_matches("/api/threads/");
+                if let Some(t) = list.iter().find(|t| t["id"] == id) {
+                    ok(json!({
+                        "thread": t,
+                        "messages": [{
+                            "id": format!("m_{id}"), "thread_id": id, "outgoing": false,
+                            "from": { "name": "Joe", "email": "joe@x.com" },
+                            "to": [{ "name": "", "email": "hi@example.com" }],
+                            "cc": [], "reply_to": [],
+                            "subject": t["subject"], "date": t["last_at"],
+                            "text": format!("Body for {id}"), "html": null, "attachments": [],
+                            "auth": { "verified": true }
+                        }]
+                    }))
+                } else {
+                    (404, br#"{"error":"not found"}"#.to_vec(), "application/json")
+                }
+            }
+            _ => default_handler(r),
+        }
+    });
+
+    let root = temp_home("sync-prune");
+    let mirror = root.join("mirror");
+    let mirror_s = mirror.to_str().unwrap();
+
+    let v1 = json_out(&cloudmail(&m, &["sync", "--dir", mirror_s, "--json"], None));
+    assert_eq!(v1["data"]["written"], 2);
+    let old_t1 = mirror.join("inbox").join("2024-02-29-subject-t-1-t_1.md");
+    let old_t2 = mirror.join("inbox").join("2024-02-28-subject-t-2-t_2.md");
+    assert!(old_t1.is_file() && old_t2.is_file());
+
+    // User draft in Drafts/ and an unrelated non-managed file in inbox/ must never be touched.
+    let user_draft = mirror.join("Drafts").join("2024-02-29-my-reply-t_2.md");
+    std::fs::write(&user_draft, "---\nto: joe@x.com\n---\nHello\n").unwrap();
+    let custom_note = mirror.join("inbox").join("notes.md");
+    std::fs::write(&custom_note, "keep me\n").unwrap();
+
+    // Move t_1 to archive and delete t_2.
+    {
+        let mut list = state.lock().unwrap();
+        list.retain(|t| t["id"] != "t_2");
+        list[0]["folder"] = json!("archive");
+    }
+
+    let v2 = json_out(&cloudmail(&m, &["sync", "--dir", mirror_s, "--json"], None));
+    assert_eq!(v2["data"]["threads"], 1);
+    assert_eq!(v2["data"]["written"], 1);
+    assert_eq!(v2["data"]["removed"], 2);
+
+    assert!(!old_t1.exists(), "moved thread's old inbox file must be removed");
+    assert!(!old_t2.exists(), "deleted thread's file must be removed");
+    let moved_t1 = mirror.join("archive").join("2024-02-29-subject-t-1-t_1.md");
+    assert!(moved_t1.is_file());
+    assert!(
+        std::fs::read_to_string(&moved_t1)
+            .unwrap()
+            .contains("folder: \"archive\"")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&user_draft).unwrap(),
+        "---\nto: joe@x.com\n---\nHello\n"
+    );
+    assert_eq!(std::fs::read_to_string(&custom_note).unwrap(), "keep me\n");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sync_follow_updates_mirror_on_live_push() {
+    let state = Arc::new(Mutex::new(vec![
+        thread_summary("t_keep", "inbox", 1_709_251_199_000),
+        thread_summary("t_del", "inbox", 1_709_078_400_000),
+    ]));
+    let store_http = state.clone();
+    let store_push = state.clone();
+    let push: PushHandler = Arc::new(move |mut ws, _| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        {
+            let mut list = store_push.lock().unwrap();
+            list.retain(|t| t["id"] != "t_del");
+            list[0]["folder"] = json!("archive");
+            list.push(thread_summary("t_new", "screener", 1_709_251_200_000));
+        }
+        ws.send_text(NOTICE).unwrap();
+        hold(ws);
+    });
+    let m = mock_push(
+        move |r| {
+            let list = store_http.lock().unwrap();
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", p) if p.starts_with("/api/threads?") => ok(json!({ "threads": *list })),
+                ("GET", p) if p.starts_with("/api/threads/") => {
+                    let id = p.trim_start_matches("/api/threads/");
+                    if let Some(t) = list.iter().find(|t| t["id"] == id) {
+                        ok(json!({
+                            "thread": t,
+                            "messages": [{
+                                "id": format!("m_{id}"), "thread_id": id, "outgoing": false,
+                                "from": { "name": "Joe", "email": "joe@x.com" },
+                                "to": [{ "name": "", "email": "hi@example.com" }],
+                                "cc": [], "reply_to": [],
+                                "subject": t["subject"], "date": t["last_at"],
+                                "text": format!("Body {id}"), "html": null, "attachments": [],
+                                "auth": { "verified": true }
+                            }]
+                        }))
+                    } else {
+                        (404, br#"{"error":"not found"}"#.to_vec(), "application/json")
+                    }
+                }
+                _ => default_handler(r),
+            }
+        },
+        Some(push),
+    );
+
+    let root = temp_home("sync-follow");
+    let mirror = root.join("mirror");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cloudmail"))
+        .args([
+            "sync",
+            "--dir",
+            mirror.to_str().unwrap(),
+            "--follow",
+            "--interval",
+            "3600",
+            "--max-polls",
+            "2",
+        ])
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("HOME", &root)
+        .env("CLOUDMAIL_API_URL", &m.url)
+        .env("CLOUDMAIL_API_TOKEN", "test-token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            let o = child.wait_with_output().unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            panic!("sync --follow timed out: {}", String::from_utf8_lossy(&o.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let events: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["event"], "synced");
+    assert_eq!(events[0]["written"], 2);
+    assert_eq!(events[1]["event"], "synced");
+    assert_eq!(events[1]["written"], 2);
+    assert_eq!(events[1]["removed"], 2);
+
+    assert!(!mirror.join("inbox").join("2024-02-28-subject-t-del-t_del.md").exists());
+    assert!(
+        !mirror
+            .join("inbox")
+            .join("2024-02-29-subject-t-keep-t_keep.md")
+            .exists()
+    );
+    assert!(
+        mirror
+            .join("archive")
+            .join("2024-02-29-subject-t-keep-t_keep.md")
+            .is_file()
+    );
+    assert!(
+        mirror
+            .join("screener")
+            .join("2024-03-01-subject-t-new-t_new.md")
+            .is_file()
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn send_draft_file_validates_previews_dispatches_and_cleans_up() {
+    let fail_send = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_flag = fail_send.clone();
+    let m = mock(move |r| {
+        if r.method == "POST" && r.path == "/api/send" && fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return (500, br#"{"error":"upstream smtp down"}"#.to_vec(), "application/json");
+        }
+        default_handler(r)
+    });
+
+    let root = temp_home("send-draft");
+    let drafts = root.join("Mail").join("Cloudmail").join("Drafts");
+    std::fs::create_dir_all(&drafts).unwrap();
+    let att_file = root.join("report.txt");
+    std::fs::write(&att_file, b"Q1 numbers").unwrap();
+
+    let compose_draft = drafts.join("compose.md");
+    std::fs::write(
+        &compose_draft,
+        "---\n\
+         to:\n\
+           - alice@example.com\n\
+           - \"Bob <bob@example.com>\"\n\
+         cc: carol@example.com\n\
+         bcc: [dan@example.com]\n\
+         from: support@example.org\n\
+         subject: Q1 Report\n\
+         attach: ~/report.txt\n\
+         ---\n\n\
+         Here is the Q1 report.\n",
+    )
+    .unwrap();
+    let compose_s = compose_draft.to_str().unwrap();
+    let root_s = root.to_str().unwrap();
+
+    // 1. Off a TTY without --yes fails cleanly without sending or deleting the file.
+    let o = cloudmail_env(&m, &["send", compose_s], None, &[("HOME", Some(root_s))]);
+    assert_fails!(o, "usage");
+    let err = json_out(&o);
+    assert_eq!(err["error"]["code"], "confirmation_required");
+    assert!(err["error"]["hint"].as_str().unwrap().contains("--yes"));
+    assert!(compose_draft.is_file(), "file must stay when confirmation fails");
+    assert!(!requests(&m).iter().any(|r| r.path == "/api/send"));
+
+    // 2. --dry-run validates and previews exact payload without --yes, without sending, and without deleting.
+    let o = cloudmail_env(&m, &["send", compose_s, "--dry-run"], None, &[("HOME", Some(root_s))]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = json_out(&o);
+    assert_eq!(v["data"]["dry_run"], true);
+    let req = &v["data"]["request"];
+    assert_eq!(req["to"], json!(["alice@example.com", "Bob <bob@example.com>"]));
+    assert_eq!(req["cc"], json!(["carol@example.com"]));
+    assert_eq!(req["bcc"], json!(["dan@example.com"]));
+    assert_eq!(req["from"], "support@example.org");
+    assert_eq!(req["subject"], "Q1 Report");
+    assert_eq!(req["text"], "Here is the Q1 report.\n");
+    assert_eq!(req["attachments"][0]["filename"], "report.txt");
+    assert_eq!(req["attachments"][0]["size"], 10);
+    assert!(compose_draft.is_file(), "dry-run must preserve file");
+    assert!(!requests(&m).iter().any(|r| r.path == "/api/send"));
+
+    // 3. --yes dispatches /api/send and deletes the draft file upon confirmed success.
+    let o = cloudmail_env(&m, &["send", compose_s, "--yes"], None, &[("HOME", Some(root_s))]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = json_out(&o);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["meta"]["removed"], true);
+    assert!(!compose_draft.exists(), "confirmed send must remove draft file");
+    let sent = requests(&m)
+        .into_iter()
+        .find(|r| r.path == "/api/send")
+        .expect("send request");
+    assert_eq!(sent.body["to"], json!(["alice@example.com", "Bob <bob@example.com>"]));
+    assert_eq!(sent.body["subject"], "Q1 Report");
+    assert_eq!(sent.body["attachments"][0]["filename"], "report.txt");
+
+    // 4. --yes --keep sends and keeps the file on disk.
+    let keep_draft = drafts.join("keep.md");
+    std::fs::write(
+        &keep_draft,
+        "---\nto: alice@example.com\nsubject: Keep\n---\nStill here.\n",
+    )
+    .unwrap();
+    let o = cloudmail_env(
+        &m,
+        &["send", keep_draft.to_str().unwrap(), "--yes", "--keep"],
+        None,
+        &[("HOME", Some(root_s))],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = json_out(&o);
+    assert_eq!(v["meta"]["removed"], false);
+    assert!(keep_draft.is_file(), "--keep must preserve draft file");
+
+    // 5. reply_to draft (without explicit to:/subject:) resolves recipients, threading, and removes on send.
+    let reply_draft = drafts.join("reply.md");
+    std::fs::write(
+        &reply_draft,
+        "---\nreply_to: t_1\nreply_all: true\n---\n\nOn its way!\n",
+    )
+    .unwrap();
+    let reply_s = reply_draft.to_str().unwrap();
+    let v = json_out(&cloudmail_env(
+        &m,
+        &["send", reply_s, "--dry-run"],
+        None,
+        &[("HOME", Some(root_s))],
+    ));
+    let rreq = &v["data"]["request"];
+    assert_eq!(rreq["from"], "support@example.org");
+    assert_eq!(rreq["to"], json!(["Joe <joe@x.com>"]));
+    assert_eq!(rreq["cc"], json!(["Ops <ops@x.com>"]));
+    assert_eq!(rreq["subject"], "Re: Order");
+    assert_eq!(rreq["reply_to_message_id"], "m_1");
+    assert!(rreq["text"].as_str().unwrap().starts_with("On its way!\n\nOn "));
+    assert!(rreq["text"].as_str().unwrap().contains("> Where is it?"));
+    assert!(reply_draft.is_file());
+
+    let o = cloudmail_env(&m, &["send", reply_s, "--yes"], None, &[("HOME", Some(root_s))]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!reply_draft.exists(), "confirmed reply send must remove draft file");
+    let reply_sent = requests(&m)
+        .into_iter()
+        .rev()
+        .find(|r| r.path == "/api/send")
+        .expect("reply send request");
+    assert_eq!(reply_sent.body["reply_to_message_id"], "m_1");
+    assert_eq!(reply_sent.body["subject"], "Re: Order");
+
+    // 6. Send failure leaves draft file intact on disk.
+    fail_send.store(true, std::sync::atomic::Ordering::SeqCst);
+    let fail_draft = drafts.join("retry.md");
+    std::fs::write(
+        &fail_draft,
+        "---\nto: alice@example.com\nsubject: Retry\n---\nTry again.\n",
+    )
+    .unwrap();
+    let o = cloudmail_env(
+        &m,
+        &["send", fail_draft.to_str().unwrap(), "--yes"],
+        None,
+        &[("HOME", Some(root_s))],
+    );
+    assert_fails!(o, "unavailable");
+    assert!(fail_draft.is_file(), "failed send must preserve draft file");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
