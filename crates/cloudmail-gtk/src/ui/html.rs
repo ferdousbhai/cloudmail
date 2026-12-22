@@ -11,11 +11,13 @@ use std::sync::Mutex;
 
 use omui::tr;
 
-use crate::api::{Address, Message, ThreadDetail};
+use crate::api::{Address, Draft, Message, ThreadDetail};
 use crate::format::{long_time, size};
 use crate::util::{escape_html, escape_html_into, format_addresses, subject_or_placeholder};
 
 pub const ATTACHMENT_SCHEME: &str = "cloudmail-attachment:";
+pub const DRAFT_EDIT_SCHEME: &str = "cloudmail-draft-edit:";
+pub const DRAFT_DELETE_SCHEME: &str = "cloudmail-draft-delete:";
 
 struct CachedStyle {
     tokens: omui::Tokens,
@@ -202,7 +204,19 @@ details[open] .preview {{ display: none; }}
   margin-block-start: 6px; margin-inline-end: 8px;
   color: {fg}; text-decoration: none; background: {raised}; }}
 .att:hover {{ border-color: {accent}; color: {fg}; }}
-.att small {{ color: {dim}; }}"#,
+.att small {{ color: {dim}; }}
+.draft-card {{ margin: 16px 0 0; border: 1px solid {border}; border-inline-start: 3px solid {accent};
+  border-radius: {radius}px; background: {raised}; padding: 14px 16px; }}
+.draft-head {{ display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  column-gap: 12px; row-gap: 4px; margin-bottom: 10px; }}
+.draft-head > div:first-child {{ flex: 1 1 220px; min-width: 0; overflow-wrap: break-word; }}
+.draft-badge {{ color: {accent}; font-weight: bold; }}
+.draft-actions {{ display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 9.5pt; }}
+.draft-btn {{ color: {accent}; text-decoration: none; border: 1px solid {accent}; border-radius: {small}px;
+  padding: 1px 8px; font-weight: bold; }}
+.draft-btn:hover {{ background: {accent}; color: {bg}; }}
+.draft-discard {{ color: {dim}; text-decoration: none; }}
+.draft-discard:hover {{ color: {danger}; }}"#,
             bg = t.background,
             fg = t.text,
             dim = t.dim_text,
@@ -237,12 +251,16 @@ pub fn thread(detail: &ThreadDetail, t: &omui::Tokens, radius: i32, remote_image
                 .max(m.text.as_ref().map_or(0, String::len))
                 + 512
         })
+        .chain(detail.drafts.iter().map(|d| d.text.len() + 512))
         .sum();
     let mut body = String::with_capacity(est_body);
     let mut blocked_remote = false;
     for (i, m) in detail.messages.iter().enumerate() {
         let open = i == last || (i + 1 == last && detail.messages.len() <= 3);
         message_into(m, open, &mut blocked_remote, &mut body);
+    }
+    for d in &detail.drafts {
+        draft_into(d, &mut body);
     }
 
     let css = theme_css(t, radius);
@@ -436,6 +454,83 @@ fn message_into(m: &Message, open: bool, blocked_remote: &mut bool, out: &mut St
         out.push_str("</div>");
     }
     out.push_str("</details>");
+}
+
+fn draft_into(d: &Draft, out: &mut String) {
+    let mut parts = Vec::with_capacity(3);
+    let mut full = Vec::with_capacity(3);
+    if !d.to.is_empty() {
+        parts.push(escape_html(&omui::tr!("to {}", KEY_MARK)).replace(KEY_MARK, &addr_list(&d.to)));
+        full.push(omui::tr!("To: {}", format_addresses(&d.to)));
+    }
+    if !d.cc.is_empty() {
+        parts.push(escape_html(&omui::tr!("cc {}", KEY_MARK)).replace(KEY_MARK, &addr_list(&d.cc)));
+        full.push(omui::tr!("Cc: {}", format_addresses(&d.cc)));
+    }
+    if !d.bcc.is_empty() {
+        parts.push(escape_html(&omui::tr!("bcc {}", KEY_MARK)).replace(KEY_MARK, &addr_list(&d.bcc)));
+        full.push(omui::tr!("Bcc: {}", format_addresses(&d.bcc)));
+    }
+    let rcpt = if parts.is_empty() {
+        escape_html(&tr("(no recipient yet)"))
+    } else {
+        parts.join(" · ")
+    };
+    let rcpt_full = full.join("\n");
+
+    out.push_str(r#"<section class="draft-card"><div class="draft-head"><div><span class="draft-badge">"#);
+    escape_html_into(&tr("Draft"), out);
+    out.push_str("</span>");
+    if !d.from.trim().is_empty() {
+        out.push_str(r#" <bdi class="addr">"#);
+        escape_html_into(d.from.trim(), out);
+        out.push_str("</bdi>");
+    }
+    out.push_str(r#"<div class="rcpt" title=""#);
+    escape_html_into(&rcpt_full, out);
+    out.push_str(r#"">"#);
+    out.push_str(&rcpt);
+    out.push_str(r#"</div></div><div class="draft-actions"><span class="date">"#);
+    escape_html_into(&long_time(d.updated_at), out);
+    out.push_str(r#"</span><a class="draft-btn" href=""#);
+    out.push_str(DRAFT_EDIT_SCHEME);
+    escape_html_into(&d.id, out);
+    out.push_str(r#"">"#);
+    escape_html_into(&tr("Edit"), out);
+    out.push_str(r#"</a><a class="draft-discard" href=""#);
+    out.push_str(DRAFT_DELETE_SCHEME);
+    escape_html_into(&d.id, out);
+    out.push_str(r#"">"#);
+    escape_html_into(&tr("Discard"), out);
+    out.push_str("</a></div></div>");
+
+    if d.text.trim().is_empty() {
+        out.push_str(r#"<div class="plain addr">"#);
+        escape_html_into(&tr("(empty message)"), out);
+        out.push_str("</div>");
+    } else {
+        plain_into(&d.text, out);
+    }
+
+    let mut has_atts = false;
+    for a in d.attachments.iter().filter(|a| !a.inline) {
+        if !has_atts {
+            out.push_str(r#"<div class="atts">"#);
+            has_atts = true;
+        }
+        out.push_str(r#"<a class="att" href=""#);
+        out.push_str(ATTACHMENT_SCHEME);
+        escape_html_into(&a.id, out);
+        out.push_str(r#"">&#xf0c6; <bdi>"#);
+        escape_html_into(&a.filename, out);
+        out.push_str("</bdi> <small>");
+        escape_html_into(&size(a.size), out);
+        out.push_str("</small></a>");
+    }
+    if has_atts {
+        out.push_str("</div>");
+    }
+    out.push_str("</section>");
 }
 
 /// A text part that only points elsewhere ("view this email in your browser") while the
@@ -912,6 +1007,63 @@ mod tests {
         let html = plain("Thanks!\n\nOn Mon, Bob wrote:\n> hi\n> there");
         assert!(html.contains(r#"<details class="quoted">"#));
         assert!(html.starts_with(r#"<div class="plain" dir="auto">Thanks!"#));
+    }
+
+    #[test]
+    fn renders_inline_draft_cards_in_thread() {
+        let detail = ThreadDetail {
+            thread: cloudmail_api::ThreadSummary {
+                id: "t_1".into(),
+                subject: "Project visuals".into(),
+                has_draft: true,
+                ..Default::default()
+            },
+            messages: vec![Message {
+                id: "m_1".into(),
+                text: Some("Can you send visuals?".into()),
+                ..Default::default()
+            }],
+            drafts: vec![Draft {
+                id: "d_9".into(),
+                from: "info@lokahsamastah.com".into(),
+                to: vec![Address {
+                    name: Some("Eric Levy".into()),
+                    email: "eric@tsi.sg".into(),
+                }],
+                bcc: vec![Address {
+                    name: None,
+                    email: "archive@lokahsamastah.com".into(),
+                }],
+                subject: "Re: Project visuals".into(),
+                text: "Attached the visuals.\n\nOn Sun, Eric wrote:\n> Can you send visuals?".into(),
+                thread_id: Some("t_1".into()),
+                reply_to_message_id: Some("m_1".into()),
+                attachments: vec![cloudmail_api::Attachment {
+                    id: "da_1".into(),
+                    filename: "Concept.jpg".into(),
+                    mime_type: "image/jpeg".into(),
+                    size: 123_456,
+                    inline: false,
+                }],
+                updated_at: 1_795_000_000_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let page = thread(&detail, &omui::Tokens::fallback(), 6, false);
+        assert!(page.contains(r#"<section class="draft-card">"#), "{page}");
+        assert!(page.contains(r#"<span class="draft-badge">Draft</span>"#), "{page}");
+        assert!(page.contains("info@lokahsamastah.com"), "{page}");
+        assert!(page.contains("to Eric Levy · bcc archive@lokahsamastah.com"), "{page}");
+        assert!(page.contains(r#"href="cloudmail-draft-edit:d_9">Edit</a>"#), "{page}");
+        assert!(
+            page.contains(r#"href="cloudmail-draft-delete:d_9">Discard</a>"#),
+            "{page}"
+        );
+        assert!(page.contains("Attached the visuals."), "{page}");
+        assert!(page.contains(r#"<details class="quoted">"#), "{page}");
+        assert!(page.contains(r#"href="cloudmail-attachment:da_1""#), "{page}");
+        assert!(page.contains("Concept.jpg"), "{page}");
     }
 
     #[test]

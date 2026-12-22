@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
 import { THREAD_BASE_COLUMNS, withHasDraft } from "../src/api";
-import { listDraftsStmt } from "../src/drafts";
+import { listDraftsStmt, threadDraftsStmts } from "../src/drafts";
 import { handleEmail } from "../src/ingest";
 import { addMailbox, d1, migrate, r2, request, watchers } from "./support";
 
@@ -87,6 +87,10 @@ test("0018_indexes.sql creates user_id-leading composite and partial indexes use
   expect(hoisted).toContain("page");
   expect(hoisted).toContain("CORRELATED SCALAR SUBQUERY");
   expect(hoisted).toContain("drafts_reply_to");
+
+  // Loading inline thread drafts joins messages -> drafts via the composite drafts_reply_to index.
+  const [draftsStmt] = threadDraftsStmts(env, "owner", "t_1") as unknown as { sql: string; args: unknown[] }[];
+  expect(plan(draftsStmt.sql, ...draftsStmt.args)).toContain("drafts_reply_to");
 });
 
 test("in-memory responses from POST/PATCH /api/drafts and POST /api/send match stored records", async () => {

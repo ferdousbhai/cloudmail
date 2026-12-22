@@ -217,6 +217,45 @@ pub fn thread(detail: &ThreadDetail, html: bool) -> String {
             }
         }
     }
+    for d in &detail.drafts {
+        out.push_str(&format!("\n\n{}\n", dim(&"─".repeat(width().min(80)))));
+        let from = clean_line(d.from.trim());
+        if from.is_empty() {
+            out.push_str(&format!("{}\n", bold("Draft")));
+        } else {
+            out.push_str(&format!("{}  {}\n", bold("Draft"), dim(&from)));
+        }
+        let mut rcpts = Vec::new();
+        if !d.to.is_empty() {
+            rcpts.push(format!("to {}", format_addresses(&d.to)));
+        }
+        if !d.cc.is_empty() {
+            rcpts.push(format!("cc {}", format_addresses(&d.cc)));
+        }
+        if !d.bcc.is_empty() {
+            rcpts.push(format!("bcc {}", format_addresses(&d.bcc)));
+        }
+        if !rcpts.is_empty() {
+            out.push_str(&dim(&clean_line(&rcpts.join(" · "))));
+            out.push('\n');
+        }
+        out.push_str(&dim(&clean_line(&format!("{} · {}", long_time(d.updated_at), d.id))));
+        out.push_str("\n\n");
+        out.push_str(&clean(d.text.trim_end()));
+        let atts: Vec<_> = d.attachments.iter().filter(|a| !a.inline).collect();
+        if !atts.is_empty() {
+            out.push('\n');
+            for a in atts {
+                out.push_str(&format!(
+                    "\n📎 {} ({}, {}) {}",
+                    clean_line(&a.filename),
+                    clean_line(&a.mime_type),
+                    human_size(a.size),
+                    dim(&clean_line(&a.id))
+                ));
+            }
+        }
+    }
     let notes = detail.reply_notes.trim();
     if !notes.is_empty() {
         out.push_str(&format!(
@@ -306,6 +345,32 @@ pub fn thread_markdown(detail: &ThreadDetail) -> String {
         }
         out.push('\n');
         out.push_str(clean(m.plain_text().trim()).as_str());
+    }
+    for d in &detail.drafts {
+        out.push_str(&format!("\n\n## Draft (`{}`)\n\n", clean_line(&d.id).replace('`', "")));
+        if !d.from.trim().is_empty() {
+            out.push_str(&format!("- From: {}\n", md(d.from.trim())));
+        }
+        if !d.to.is_empty() {
+            out.push_str(&format!("- To: {}\n", md(&format_addresses(&d.to))));
+        }
+        if !d.cc.is_empty() {
+            out.push_str(&format!("- Cc: {}\n", md(&format_addresses(&d.cc))));
+        }
+        if !d.bcc.is_empty() {
+            out.push_str(&format!("- Bcc: {}\n", md(&format_addresses(&d.bcc))));
+        }
+        out.push_str(&format!("- Updated: {}\n", md(&long_time(d.updated_at))));
+        for a in d.attachments.iter().filter(|a| !a.inline) {
+            out.push_str(&format!(
+                "- Attachment: {} ({}) `{}`\n",
+                md(&a.filename),
+                human_size(a.size),
+                clean_line(&a.id).replace('`', "")
+            ));
+        }
+        out.push('\n');
+        out.push_str(clean(d.text.trim()).as_str());
     }
     out
 }
@@ -422,5 +487,65 @@ mod tests {
     fn truncates() {
         assert_eq!(truncate("hello   world", 20), "hello world");
         assert_eq!(truncate("abcdefghij", 5), "abcd…");
+    }
+
+    #[test]
+    fn thread_render_includes_waiting_drafts() {
+        use cloudmail_api::{Address, Attachment, Draft, Message};
+        let detail = ThreadDetail {
+            thread: ThreadSummary {
+                id: "t_1".into(),
+                subject: "Visuals".into(),
+                folder: "inbox".into(),
+                has_draft: true,
+                ..Default::default()
+            },
+            messages: vec![Message {
+                id: "m_1".into(),
+                from: Address {
+                    name: Some("Eric".into()),
+                    email: "eric@tsi.sg".into(),
+                },
+                to: vec![Address {
+                    name: None,
+                    email: "info@lokahsamastah.com".into(),
+                }],
+                text: Some("Send visuals".into()),
+                date: 1_795_000_000_000,
+                ..Default::default()
+            }],
+            drafts: vec![Draft {
+                id: "d_9".into(),
+                from: "info@lokahsamastah.com".into(),
+                to: vec![Address {
+                    name: Some("Eric".into()),
+                    email: "eric@tsi.sg".into(),
+                }],
+                subject: "Re: Visuals".into(),
+                text: "Attached the visuals.".into(),
+                thread_id: Some("t_1".into()),
+                reply_to_message_id: Some("m_1".into()),
+                attachments: vec![Attachment {
+                    id: "da_1".into(),
+                    filename: "Concept.jpg".into(),
+                    mime_type: "image/jpeg".into(),
+                    size: 1024,
+                    inline: false,
+                }],
+                updated_at: 1_795_000_005_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let human = thread(&detail, false);
+        assert!(human.contains("Draft"), "{human}");
+        assert!(human.contains("Attached the visuals."), "{human}");
+        assert!(human.contains("Concept.jpg"), "{human}");
+        assert!(human.contains("d_9"), "{human}");
+
+        let markdown = thread_markdown(&detail);
+        assert!(markdown.contains("## Draft (`d_9`)"), "{markdown}");
+        assert!(markdown.contains("Attached the visuals."), "{markdown}");
+        assert!(markdown.contains("Concept.jpg"), "{markdown}");
     }
 }

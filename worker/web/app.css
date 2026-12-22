@@ -148,6 +148,19 @@ a { color: var(--accent); }
 .att .size { color: var(--faint); }
 .att a, .att button { color: var(--accent); background: none; border: 0; padding: 0 2px; text-decoration: none; font-size: 12px; }
 .att img.thumb { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; }
+.draft-card { margin-top: 16px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--radius); background: var(--raised); padding: 12px 14px; }
+.draft-card .msg-head { padding: 0 0 8px; cursor: default; align-items: baseline; }
+.draft-card .draft-badge { color: var(--accent); font-weight: 700; }
+.draft-card .draft-actions { display: inline-flex; align-items: center; gap: 10px; justify-content: flex-end; }
+.draft-card .draft-btn { background: none; border: 1px solid var(--accent); border-radius: var(--radius); padding: 2px 10px; font-size: 12px; font-weight: 700; color: var(--accent); }
+.draft-card .draft-btn:hover { background: var(--accent); color: var(--accent-fg); }
+.draft-card .draft-discard { background: none; border: 0; padding: 2px 4px; font-size: 12px; color: var(--muted); }
+.draft-card .draft-discard:hover { color: var(--bad); }
+.draft-card .plain { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; color: var(--fg); }
+.draft-card .plain.empty-draft { color: var(--faint); }
+.draft-card .quoted summary { list-style: none; cursor: pointer; display: inline-block; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; line-height: 1.2; margin: 6px 0 2px; font-size: 12px; }
+.draft-card .quoted summary::-webkit-details-marker { display: none; }
+.draft-card .quoted .plain { color: var(--muted); }
 .placeholder { flex: 1; display: grid; place-items: center; color: var(--faint); text-align: center; padding: 24px; }
 .placeholder .icon { width: 42px; height: 42px; stroke-width: 1.2; margin-bottom: 8px; }
 .placeholder kbd { margin: 0 2px; }

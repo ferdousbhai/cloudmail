@@ -68,7 +68,7 @@ Encoding: JSON in/out, Unix ms timestamps, errors `{ "error": "message" }` with 
 | GET | `/api/boot` | `folder=inbox`, `limit=50`, `unread=1` | Single-RTT desktop/bar boot: `{ "user", "identities", "default_identity", "counts", "labels", "screener", "threads" }` (`Cache-Control: private, no-store`) |
 | GET | `/api/counts` | | `{ "screener", "inbox", "inbox_unread" }` (`screener` = pending sender count) |
 | GET | `/api/threads` | `folder=inbox\|archive\|screener\|sent\|blocked\|all`, `limit=50`, `before`, `since`, `unread=1`, `q`, refinements: `from`, `to`, `subject`, `exact`, `any`, `none`, `date_since`, `date_before` (exclusive ms), `in=inbox\|archive\|sent`, `attachment=any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files`, `starred=1`, `label=<name\|id>` | `{ "threads": [ThreadSummary], "refinements"?: [...] }` newest first. `all` excludes `blocked`. For `sent`, timestamps use `last_sent_at`. `q` searches all non-blocked folders (ignores `folder`). Invalid refinement -> `400`; older workers omit `refinements` (CLI reports `worker_outdated`). |
-| GET | `/api/threads/:id` | `?state=1` (optional) | `{ "thread", "messages", "reply_notes", "state"? }` oldest first; does not mark read |
+| GET | `/api/threads/:id` | `?state=1` (optional) | `{ "thread", "messages", "drafts", "reply_notes", "state"? }` oldest first (`drafts` are waiting drafts answering a message in the thread); does not mark read |
 | POST | `/api/threads/:id/move` | `{ "folder": "inbox"\|"archive" }` | `{ "ok": true }`; `409` if thread is in `screener` or `blocked` |
 | POST | `/api/threads/:id/read` | `{ "unread": bool }` | `{ "ok": true }` |
 | DELETE | `/api/threads/:id` | | `{ "ok": true }`; deletes thread, messages, and R2 objects permanently |
@@ -115,7 +115,7 @@ Email Routing rules per address are managed via Cloudflare's `cf` CLI (`cloudmai
 
 ### Watching
 
-`GET /api/watch` connects to the user's per-user Durable Object (`Watchers`, `worker/src/watchers.ts`) via WebSocket Hibernation (idle sockets consume nothing). On mail ingest, send, thread move/read/delete, screener, star, or label mutations, the Worker sends `{"event":"changed"}` (no payload). Clients reconcile by fetching `/api/threads?since=<last_at>` plus the top page to emit `thread`, `updated`, and `deleted` events. `ping` answers `pong` without waking the DO. Revoking a machine or user closes matching sockets with code `4001`.
+`GET /api/watch` connects to the user's per-user Durable Object (`Watchers`, `worker/src/watchers.ts`) via WebSocket Hibernation (idle sockets consume nothing). On mail ingest, send, draft create/update/delete, thread move/read/delete, screener, star, or label mutations, the Worker sends `{"event":"changed"}` (no payload). Clients reconcile by fetching `/api/threads?since=<last_at>` plus the top page to emit `thread`, `updated`, and `deleted` events. `ping` answers `pong` without waking the DO. Revoking a machine or user closes matching sockets with code `4001`.
 
 ### POST /api/send
 

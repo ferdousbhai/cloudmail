@@ -111,7 +111,8 @@ def detail(summary):
         messages = [message(3, tid, PRESS, at, html=NEWSLETTER)]
     else:
         messages = [message(10 + int(tid[1:]), tid, summary["from"], at, text=summary["snippet"])]
-    return {"thread": summary, "messages": messages}
+    drafts = sorted((d for d in DRAFTS if d.get("thread_id") == tid), key=lambda d: (d["updated_at"], d["id"]))
+    return {"thread": summary, "messages": messages, "drafts": drafts}
 
 
 USERS = [
@@ -161,13 +162,31 @@ def people(given):
     return out
 
 
+def message_thread(mid):
+    for t in THREADS:
+        for m in detail(t)["messages"]:
+            if m["id"] == mid:
+                return t["id"]
+    return None
+
+
+def sync_thread_draft_flag(tid):
+    if not tid:
+        return
+    for t in THREADS:
+        if t["id"] == tid:
+            t["has_draft"] = any(d.get("thread_id") == tid for d in DRAFTS)
+
+
 def write_draft(method, path, asked):
     """A change to the drafts; None for a draft that is not there."""
     global made
     if path == "/api/drafts":
         made += 1
-        draft = {"id": f"d{made}", "from": asked.get("from") or "", "bcc": [], "reply_to_message_id": asked.get("reply_to_message_id"),
-                 "thread_id": None, "attachments": [], "updated_at": NOW + made, "subject": "", "text": "", "to": [], "cc": []}
+        reply_to = asked.get("reply_to_message_id")
+        tid = message_thread(reply_to) if reply_to else None
+        draft = {"id": f"d{made}", "from": asked.get("from") or "", "bcc": [], "reply_to_message_id": reply_to,
+                 "thread_id": tid, "attachments": [], "updated_at": NOW + made, "subject": "", "text": "", "to": [], "cc": []}
         if asked.get("forward_message_id") or asked.get("forward_thread_id"):
             found = forwarded(asked)
             if not found:
@@ -186,14 +205,17 @@ def write_draft(method, path, asked):
             result["forwarded"] = {"messages": count, "attachments": len(files)}
             return result
         DRAFTS.insert(0, draft)
+        sync_thread_draft_flag(tid)
     else:
         found = [d for d in DRAFTS if d["id"] == path.split("/")[3]]
         if not found:
             return None
         draft = found[0]
         if method == "DELETE" or path.endswith("/send"):
+            tid = draft.get("thread_id")
             DRAFTS.remove(draft)
-            return {"ok": True, "thread_id": "t7", "message": None}
+            sync_thread_draft_flag(tid)
+            return {"ok": True, "thread_id": tid or "t7", "message": None}
     for name in ("to", "cc", "bcc"):
         if name in asked:
             draft[name] = people(asked[name])

@@ -382,8 +382,10 @@ impl LocalCache {
     }
 
     /// Loads a cached full conversation (`ThreadDetail`), bumping its LRU timestamp.
-    /// Returns `(detail, fresh)` where `fresh` is true iff `expected` matches `(last_at, message_count)`.
-    pub fn load_thread_detail(&mut self, id: &str, expected: Option<(i64, i64)>) -> Option<(ThreadDetail, bool)> {
+    /// Returns `(detail, fresh)` where `fresh` is true iff `expected` matches `(last_at, message_count, has_draft)`
+    /// and the thread has no waiting draft (threads with a draft still render at 0 ms and revalidate in the background
+    /// so external edits via CLI or another machine appear promptly).
+    pub fn load_thread_detail(&mut self, id: &str, expected: Option<(i64, i64, bool)>) -> Option<(ThreadDetail, bool)> {
         if self.wiped {
             return None;
         }
@@ -402,7 +404,12 @@ impl LocalCache {
             "UPDATE thread_details SET accessed_at = ?1 WHERE thread_id = ?2",
             params![touch, id],
         );
-        let fresh = expected.is_some_and(|(exp_last, exp_count)| last_at == exp_last && message_count == exp_count);
+        let fresh = expected.is_some_and(|(exp_last, exp_count, exp_has_draft)| {
+            last_at == exp_last
+                && message_count == exp_count
+                && detail.thread.has_draft == exp_has_draft
+                && !exp_has_draft
+        });
         Some((detail, fresh))
     }
 
@@ -709,6 +716,7 @@ mod tests {
                 date: last_at,
                 ..Default::default()
             }],
+            drafts: Vec::new(),
             reply_notes: String::new(),
         }
     }
@@ -784,20 +792,42 @@ mod tests {
         assert_eq!(reopened.load_view("archive").unwrap().len(), 2);
         assert_eq!(reopened.load_screener().unwrap()[0].email, "new@example.com");
 
-        let (hit, fresh) = reopened.load_thread_detail("t1", Some((3000, 1))).unwrap();
+        let (hit, fresh) = reopened.load_thread_detail("t1", Some((3000, 1, false))).unwrap();
         assert!(fresh);
         assert_eq!(hit.messages[0].text.as_deref(), Some("Full body of t1"));
         // Stale when a newer message arrived (still returned for 0ms stale-while-revalidate).
-        let (_, stale_fresh) = reopened.load_thread_detail("t1", Some((4000, 2))).unwrap();
+        let (_, stale_fresh) = reopened.load_thread_detail("t1", Some((4000, 2, false))).unwrap();
         assert!(!stale_fresh);
+        // Stale when a draft appeared on the thread (still returned for 0ms SWR so the draft loads in background).
+        let (_, draft_stale) = reopened.load_thread_detail("t1", Some((3000, 1, true))).unwrap();
+        assert!(!draft_stale);
+
+        // Cached thread details preserve inline drafts and still trigger background revalidation while a draft waits.
+        let mut with_draft = detail("tD", "Original message", 3500, 1);
+        with_draft.thread.has_draft = true;
+        with_draft.drafts = vec![cloudmail_api::Draft {
+            id: "d_1".into(),
+            from: "me@example.org".into(),
+            subject: "Re: Subject".into(),
+            text: "Working reply".into(),
+            thread_id: Some("tD".into()),
+            reply_to_message_id: Some("m_tD".into()),
+            updated_at: 3600,
+            ..Default::default()
+        }];
+        reopened.save_thread_detail(&with_draft);
+        let (draft_hit, draft_fresh) = reopened.load_thread_detail("tD", Some((3500, 1, true))).unwrap();
+        assert!(!draft_fresh);
+        assert_eq!(draft_hit.drafts.len(), 1);
+        assert_eq!(draft_hit.drafts[0].text, "Working reply");
 
         // LRU eviction enforces both thread-count cap and byte cap.
         reopened.save_thread_detail_with_limits(&detail("tA", "aaa", 100, 1), 2, 100_000);
         reopened.save_thread_detail_with_limits(&detail("tB", "bbb", 200, 1), 2, 100_000);
         reopened.save_thread_detail_with_limits(&detail("tC", "ccc", 300, 1), 2, 100_000);
         assert!(reopened.load_thread_detail("tA", None).is_none());
-        assert!(reopened.load_thread_detail("tB", Some((200, 1))).is_some());
-        assert!(reopened.load_thread_detail("tC", Some((300, 1))).is_some());
+        assert!(reopened.load_thread_detail("tB", Some((200, 1, false))).is_some());
+        assert!(reopened.load_thread_detail("tC", Some((300, 1, false))).is_some());
         let kept_count: i64 = reopened
             .conn
             .query_row("SELECT COUNT(*) FROM thread_details", [], |r| r.get(0))
@@ -811,7 +841,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM thread_details", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept_after_bytes, 1);
-        assert!(reopened.load_thread_detail("tBig", Some((400, 1))).is_some());
+        assert!(reopened.load_thread_detail("tBig", Some((400, 1, false))).is_some());
 
         // Recall candidates span every cached folder (Inbox + Archive + Sent), not just the 1 loaded row.
         let loaded = reopened.load_view("inbox").unwrap();

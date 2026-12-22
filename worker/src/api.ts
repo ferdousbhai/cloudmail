@@ -1,4 +1,4 @@
-import { drafts } from "./drafts";
+import { buildDrafts, type DraftRow, drafts, type FileRow, threadDraftsStmts } from "./drafts";
 import { extras } from "./extras";
 import { LABELLED, labels, listLabelsStmt, threadLabelsStmt, withLabels, type Label } from "./labels";
 import { releaseSend, reserveSend } from "./limits";
@@ -931,7 +931,7 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
     const id = m[1];
     if (method === "GET") {
       const wantState = url.searchParams.get("state") === "1";
-      const [threadRes, labelRes, msgRes, attRes, notesRes] = await env.DB.batch([
+      const [threadRes, labelRes, msgRes, attRes, notesRes, draftRes, draftAttRes] = await env.DB.batch([
         env.DB.prepare(
           `SELECT ${THREAD_COLUMNS}${wantState ? ", t.reply_later, t.set_aside, t.snoozed_until" : ""} FROM threads t WHERE id = ? AND user_id = ?`,
         ).bind(id, u.id),
@@ -943,15 +943,18 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
            JOIN threads t ON lower(trim(t.to_address)) = m.email
            WHERE t.id = ? AND t.user_id = ? AND mm.user_id = ? LIMIT 1`,
         ).bind(id, u.id, u.id),
+        ...threadDraftsStmts(env, u.id, id),
       ]);
       const t = (threadRes.results as (ThreadRow & { reply_later?: number; set_aside?: number; snoozed_until?: number | null })[])[0];
       if (!t) return error("not found", 404);
       const thread = { ...threadSummary(t), labels: labelRes.results as Label[] };
       const messages = await buildMessages(env, msgRes.results as MessageRow[], attRes.results as AttachmentRow[]);
+      const threadDrafts = buildDrafts(draftRes.results as DraftRow[], draftAttRes.results as FileRow[]);
       const reply_notes = (notesRes.results as { reply_notes: string }[])[0]?.reply_notes ?? "";
       return json({
         thread,
         messages,
+        drafts: threadDrafts,
         reply_notes,
         ...(wantState ? { state: { reply_later: !!t.reply_later, set_aside: !!t.set_aside, snoozed_until: t.snoozed_until ?? null } } : {}),
       });

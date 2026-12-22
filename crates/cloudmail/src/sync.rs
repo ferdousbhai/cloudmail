@@ -1250,6 +1250,7 @@ mod tests {
                 }),
                 ..Default::default()
             }],
+            drafts: Vec::new(),
             reply_notes: "Be warm.\nSign: Support".into(),
         };
         let md = render_mirror_markdown(&detail);

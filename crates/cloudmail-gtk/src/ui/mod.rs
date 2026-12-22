@@ -301,6 +301,7 @@ struct RenderKey {
     starred: bool,
     labels: Vec<Label>,
     message_ids: Vec<String>,
+    drafts: Vec<Saved>,
     remote_images: bool,
     tokens: omui::Tokens,
     radius: i32,
@@ -1502,12 +1503,31 @@ impl Ui {
                 self.backfill_cache(handle, &["archive", "sent"]);
             }
         }
-        // Drop any cached full conversation whose server metadata advanced so next open fetches fresh messages.
+        // Drop any cached full conversation whose server metadata advanced or whose drafts may have changed.
         self.thread_cache.borrow_mut().retain(|cached| {
             threads.iter().find(|t| t.id == cached.thread.id).is_none_or(|fresh| {
-                fresh.last_at == cached.thread.last_at && fresh.message_count == cached.thread.message_count
+                fresh.last_at == cached.thread.last_at
+                    && fresh.message_count == cached.thread.message_count
+                    && fresh.has_draft == cached.thread.has_draft
+                    && !fresh.has_draft
+                    && cached.drafts.is_empty()
             })
         });
+        let refresh_open = if startup_gen.is_none() {
+            self.current.borrow().as_ref().and_then(|open| {
+                let row = threads.iter().find(|t| t.id == open.thread.id);
+                let changed = row.is_some_and(|fresh| {
+                    fresh.last_at != open.thread.last_at
+                        || fresh.message_count != open.thread.message_count
+                        || fresh.has_draft != open.thread.has_draft
+                        || fresh.has_draft
+                }) || open.thread.has_draft
+                    || !open.drafts.is_empty();
+                changed.then(|| open.thread.id.clone())
+            })
+        } else {
+            None
+        };
         self.observe_inbox(&threads);
 
         let view = self.view.get();
@@ -1533,6 +1553,10 @@ impl Ui {
             }
         } else if startup_gen.is_none() && view != View::Search && self.threads.borrow().len() <= PAGE as usize {
             self.load_list(true);
+        }
+        if let Some(id) = refresh_open {
+            self.cache_remove(&id);
+            self.open_thread(&id, true);
         }
     }
 
@@ -2320,9 +2344,28 @@ impl Ui {
                                 if view == View::Inbox {
                                     ui.observe_inbox(&threads);
                                 }
+                                let recent_open = ui
+                                    .last_open_at
+                                    .get()
+                                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                                let refresh_open = ui.current.borrow().as_ref().and_then(|open| {
+                                    let row = threads.iter().find(|t| t.id == open.thread.id)?;
+                                    let changed = !soft
+                                        || row.last_at != open.thread.last_at
+                                        || row.message_count != open.thread.message_count
+                                        || row.has_draft != open.thread.has_draft
+                                        || (!recent_open && (row.has_draft || !open.drafts.is_empty()));
+                                    changed.then(|| open.thread.id.clone())
+                                });
                                 *ui.threads.borrow_mut() = threads;
                                 ui.set_trouble(Trouble::List, outdated);
                                 ui.sync_threads_view();
+                                if let Some(id) = refresh_open
+                                    && ui.opening.borrow().as_deref() != Some(id.as_str())
+                                {
+                                    ui.cache_remove(&id);
+                                    ui.open_thread(&id, true);
+                                }
                             }
                         }
                         Err(e) => {
@@ -2692,7 +2735,10 @@ impl Ui {
         let pos = cache.iter().position(|d| d.thread.id == id)?;
         let fresh = {
             let cached = &cache[pos];
-            cached.thread.last_at == summary.last_at && cached.thread.message_count == summary.message_count
+            cached.thread.last_at == summary.last_at
+                && cached.thread.message_count == summary.message_count
+                && cached.thread.has_draft == summary.has_draft
+                && (!summary.has_draft || !cached.drafts.is_empty())
         };
         if !fresh {
             cache.remove(pos);
@@ -2845,7 +2891,7 @@ impl Ui {
             } else {
                 self.threads.borrow().iter().find(|t| t.id == id).cloned()
             };
-            let expected = summary.as_ref().map(|s| (s.last_at, s.message_count));
+            let expected = summary.as_ref().map(|s| (s.last_at, s.message_count, s.has_draft));
             if let Some((mut detail, fresh)) = disk.load_thread_detail(id, expected) {
                 drop(disk);
                 if let Some(summary) = summary {
@@ -3033,8 +3079,17 @@ impl Ui {
         );
     }
 
-    /// A draft was saved, sent or deleted: Drafts lists it, and another list marks the conversations it answers.
+    /// A draft was saved, sent or deleted: Drafts lists it, another list marks the conversations it answers,
+    /// and an open conversation reloads its inline draft cards.
     pub fn drafts_changed(self: &Rc<Self>) {
+        self.thread_cache
+            .borrow_mut()
+            .retain(|cached| !cached.thread.has_draft && cached.drafts.is_empty());
+        let open_id = self.current.borrow().as_ref().map(|d| d.thread.id.clone());
+        if let Some(id) = open_id {
+            self.cache_remove(&id);
+            self.open_thread(&id, true);
+        }
         if self.view.get() != View::Screener {
             self.load_list(true);
         }
@@ -3048,6 +3103,10 @@ impl Ui {
         else {
             return;
         };
+        self.delete_draft_id(id);
+    }
+
+    fn delete_draft_id(self: &Rc<Self>, id: String) {
         let ui = Rc::downgrade(self);
         // In English: `confirm` translates it, now and after a switch of language while it is open.
         omui::confirm(
@@ -3059,10 +3118,12 @@ impl Ui {
             move || {
                 let Some(ui) = ui.upgrade() else { return };
                 let Some(client) = ui.client() else { return };
-                let idx = ui.threads.borrow().iter().position(|t| t.id == id);
-                if let Some(idx) = idx {
-                    ui.threads.borrow_mut().remove(idx);
-                    ui.remove_row(idx);
+                if ui.view.get() == View::Drafts {
+                    let idx = ui.threads.borrow().iter().position(|t| t.id == id);
+                    if let Some(idx) = idx {
+                        ui.threads.borrow_mut().remove(idx);
+                        ui.remove_row(idx);
+                    }
                 }
                 util::write(
                     move || client.delete_draft(&id),
@@ -3080,6 +3141,13 @@ impl Ui {
                 );
             },
         );
+    }
+
+    fn current_has_draft(&self, id: &str) -> bool {
+        self.current
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.drafts.iter().any(|dr| dr.id == id))
     }
 
     fn sync_reader_bar(&self, detail: &ThreadDetail) {
@@ -3120,6 +3188,7 @@ impl Ui {
             starred: detail.thread.starred,
             labels: detail.thread.labels.clone(),
             message_ids: detail.messages.iter().map(|m| m.id.clone()).collect(),
+            drafts: detail.drafts.clone(),
             remote_images: images,
             tokens: toks,
             radius,
@@ -3176,6 +3245,14 @@ impl Ui {
         decision.ignore();
         if let Some(id) = uri.strip_prefix(html::ATTACHMENT_SCHEME) {
             self.download_attachment(id);
+        } else if let Some(id) = uri.strip_prefix(html::DRAFT_EDIT_SCHEME) {
+            if self.current_has_draft(id) {
+                self.open_draft_id(id.to_string());
+            }
+        } else if let Some(id) = uri.strip_prefix(html::DRAFT_DELETE_SCHEME) {
+            if self.current_has_draft(id) {
+                self.delete_draft_id(id.to_string());
+            }
         } else if uri.starts_with("mailto:") {
             compose::open(self, util::parse_mailto(&uri));
         } else if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -3192,6 +3269,7 @@ impl Ui {
             d.messages
                 .iter()
                 .flat_map(|m| &m.attachments)
+                .chain(d.drafts.iter().flat_map(|dr| &dr.attachments))
                 .find(|a| a.id == id && !a.inline)
                 .map(|a| a.filename.clone())
         }) else {

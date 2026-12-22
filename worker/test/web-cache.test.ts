@@ -687,7 +687,7 @@ function bootAppTab(opts: { idb: FakeIndexedDB; fetch: (url: string, init?: any)
   };
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
-  vm.runInContext(`${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, threadCache, threadPanes, loadList, C: () => C };`, ctx);
+  vm.runInContext(`${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`, ctx);
   return { api: sandbox.__test, assigned };
 }
 
@@ -1012,4 +1012,120 @@ test("the web client lists drafts a page at a time from their summaries, and ope
   await tab.api.loadList();
   expect(listed()).toEqual(ids);
   expect(more()).toBeNull();
+});
+
+test("opening a thread renders waiting drafts inline like Gmail, and Edit/Discard keep the thread in sync", async () => {
+  const idb = new FakeIndexedDB();
+  let draft: any = {
+    id: "d_reply",
+    from: "info@lokahsamastah.com",
+    to: [{ name: "Eric Levy", email: "eric@tsi.sg" }],
+    cc: [],
+    bcc: [],
+    subject: "Re: Visuals",
+    text: "Attached the four visuals.\n\nOn Sun, Eric wrote:\n> Can you send visuals?",
+    reply_to_message_id: "m_1",
+    thread_id: "t_1",
+    attachments: [{ id: "da_1", filename: "Concept.jpg", mime_type: "image/jpeg", size: 24_000, inline: false }],
+    updated_at: 2000,
+  };
+  const summary = () => ({
+    id: "t_1",
+    subject: "Visuals",
+    folder: "inbox",
+    snippet: "Can you send visuals?",
+    from: { name: "Eric Levy", email: "eric@tsi.sg" },
+    to_address: "info@lokahsamastah.com",
+    message_count: 1,
+    unread: false,
+    has_attachments: false,
+    last_at: 1000,
+    starred: false,
+    has_draft: Boolean(draft),
+    labels: [],
+  });
+  const detail = () => ({
+    thread: summary(),
+    messages: [
+      {
+        id: "m_1",
+        thread_id: "t_1",
+        outgoing: false,
+        from: { name: "Eric Levy", email: "eric@tsi.sg" },
+        to: [{ name: "", email: "info@lokahsamastah.com" }],
+        cc: [],
+        reply_to: [],
+        subject: "Visuals",
+        date: 1000,
+        text: "Can you send visuals?",
+        html: null,
+        attachments: [],
+      },
+    ],
+    drafts: draft ? [draft] : [],
+    state: { reply_later: false, set_aside: false, snoozed_until: null },
+  });
+  const fetches: string[] = [];
+  const tab = bootAppTab({
+    idb,
+    fetch: async (url, init = {}) => {
+      const method = init.method ?? "GET";
+      fetches.push(`${method} ${url}`);
+      const respond = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", type: "basic", json: async () => data });
+      if (url.startsWith("/api/web/boot")) {
+        return respond({
+          user: { name: "owner" },
+          identities: [{ name: "Lokah", email: "info@lokahsamastah.com" }],
+          counts: { inbox_unread: 0, drafts: draft ? 1 : 0 },
+          labels: [],
+          view: "inbox",
+          threads: [summary()],
+        });
+      }
+      if (url.startsWith("/api/threads/t_1")) return respond(detail());
+      if (url === "/api/drafts/d_reply" && method === "GET") return respond({ draft });
+      if (url === "/api/drafts/d_reply" && method === "PATCH") {
+        const body = JSON.parse(String(init.body ?? "{}"));
+        draft = { ...draft, text: body.text ?? draft.text, updated_at: 3000 };
+        return respond({ ok: true, draft });
+      }
+      if (url === "/api/drafts/d_reply" && method === "DELETE") {
+        draft = null;
+        return respond({ ok: true });
+      }
+      if (url === "/api/views/counts") return respond({ counts: { inbox_unread: 0, drafts: draft ? 1 : 0 }, labels: [] });
+      if (url.startsWith("/api/views/inbox")) return respond({ view: "inbox", threads: [summary()] });
+      return respond({});
+    },
+  });
+  await flush();
+
+  // Open the thread: draft card appears right below the messages with badge, body, quoted block, attachment, and actions.
+  await tab.api.openThread("t_1");
+  await flush();
+  const pane = tab.api.els.read.querySelector('.thread-pane[data-thread-id="t_1"]');
+  const card = pane.querySelector(".draft-card");
+  expect(card).toBeTruthy();
+  expect(card.querySelector(".draft-badge").textContent).toBe("Draft");
+  expect(card.querySelector(".plain").textContent).toContain("Attached the four visuals.");
+  expect(card.querySelector("details.quoted")).toBeTruthy();
+  expect(card.querySelector(".atts").querySelector(".fname").textContent).toBe("Concept.jpg");
+
+  // Clicking Edit opens the draft in compose; saving updates the inline draft card immediately.
+  card.querySelector(".draft-btn").listeners.click[0]({});
+  await flush();
+  const c = tab.api.C();
+  expect(c?.id).toBe("d_reply");
+  c.text = "Minimalist reply.\n\nOn Sun, Eric wrote:\n> Can you send visuals?";
+  c.dirty = true;
+  await tab.api.save(c);
+  await flush();
+  expect(pane.querySelector(".draft-card").querySelector(".plain").textContent).toContain("Minimalist reply.");
+
+  // Clicking Discard deletes the draft and removes the inline draft card + list Draft mark.
+  pane.querySelector(".draft-card").querySelector(".draft-discard").listeners.click[0]({});
+  await flush();
+  expect(pane.querySelector(".draft-card")).toBeNull();
+  expect(tab.api.S.threads[0].has_draft).toBe(false);
+  expect(fetches).toContain("DELETE /api/drafts/d_reply");
 });

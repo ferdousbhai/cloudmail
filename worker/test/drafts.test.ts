@@ -214,28 +214,51 @@ test("a thread with a reply waiting in Drafts says so, wherever it is listed", a
         async (path) => (await api<Listed>("GET", path)).body.threads.filter((t) => t.id === plan.body.thread_id).map((t) => t.has_draft),
       ),
     );
-    const read = (await api<{ thread: { has_draft: boolean } }>("GET", `/api/threads/${plan.body.thread_id}`)).body.thread.has_draft;
+    const detail = (await api<{ thread: { has_draft: boolean }; drafts: Draft[] }>("GET", `/api/threads/${plan.body.thread_id}`)).body;
+    const read = detail.thread.has_draft;
     const others = (await api<Listed>("GET", "/api/threads?folder=all")).body.threads.filter((t) => t.id === other.body.thread_id).map((t) => t.has_draft);
-    return { lists, read, others };
+    return { lists, read, drafts: detail.drafts, others };
   };
-  expect(await marks()).toEqual({ lists: [[false], [false], [false], [false], [false], [false]], read: false, others: [false] });
+  expect(await marks()).toEqual({ lists: [[false], [false], [false], [false], [false], [false]], read: false, drafts: [], others: [false] });
 
-  const reply = (await api<{ draft: Draft }>("POST", "/api/drafts", { to: ["ann@example.net"], subject: "Re: Plan", text: "v2", reply_to_message_id: plan.body.message.id })).body.draft;
-  expect(await marks()).toEqual({ lists: [[true], [true], [true], [true], [true], [true]], read: true, others: [false] });
+  const reply = (
+    await api<{ draft: Draft }>("POST", "/api/drafts", {
+      to: ["ann@example.net"],
+      subject: "Re: Plan",
+      text: "v2",
+      reply_to_message_id: plan.body.message.id,
+      attachments: [{ filename: "notes.txt", mime_type: "text/plain", content: b64("hello") }],
+    })
+  ).body.draft;
+  expect(await marks()).toEqual({ lists: [[true], [true], [true], [true], [true], [true]], read: true, drafts: [reply], others: [false] });
+
+  // Editing the draft updates what GET /api/threads/:id returns inline.
+  const edited = (await api<{ draft: Draft }>("PATCH", `/api/drafts/${reply.id}`, { text: "v2 edited" })).body.draft;
+  expect((await marks()).drafts).toEqual([edited]);
 
   // In its undo window it is no longer waiting; taken back, it is again.
   db.run("UPDATE drafts SET send_at = ? WHERE id = ?", [Date.now() + 10_000, reply.id]);
-  expect((await marks()).read).toBe(false);
+  const scheduled = await marks();
+  expect(scheduled.read).toBe(false);
+  expect(scheduled.drafts).toEqual([]);
   db.run("UPDATE drafts SET send_at = NULL WHERE id = ?", [reply.id]);
-  expect((await marks()).read).toBe(true);
+  const restored = await marks();
+  expect(restored.read).toBe(true);
+  expect(restored.drafts).toEqual([edited]);
 
-  // Sent, or deleted, it leaves no mark.
+  // Sent, or deleted, it leaves no mark or inline draft.
   await api("POST", `/api/drafts/${reply.id}/send`);
-  expect((await marks()).read).toBe(false);
+  const afterSend = await marks();
+  expect(afterSend.read).toBe(false);
+  expect(afterSend.drafts).toEqual([]);
   const again = (await api<{ draft: Draft }>("POST", "/api/drafts", { text: "v3", reply_to_message_id: plan.body.message.id })).body.draft;
-  expect((await marks()).read).toBe(true);
+  const withAgain = await marks();
+  expect(withAgain.read).toBe(true);
+  expect(withAgain.drafts).toEqual([again]);
   await api("DELETE", `/api/drafts/${again.id}`);
-  expect((await marks()).read).toBe(false);
+  const afterDelete = await marks();
+  expect(afterDelete.read).toBe(false);
+  expect(afterDelete.drafts).toEqual([]);
 });
 
 test("a reply draft whose thread was deleted is sent as a new message", async () => {

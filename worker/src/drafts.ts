@@ -14,6 +14,7 @@ import {
 import { forwardContent, type Forwarded, timeZone } from "./forward";
 import type { Caller } from "./users";
 import { type Address, byteLength, error, json, makeSnippet, newId, parseAddressList, textToHtml } from "./util";
+import { scheduleNotifyWatchers } from "./watchers";
 
 interface DraftHead {
   id: string;
@@ -27,7 +28,7 @@ interface DraftHead {
   updated_at: number;
 }
 
-interface DraftRow extends DraftHead {
+export interface DraftRow extends DraftHead {
   text_body: string;
 }
 
@@ -37,7 +38,7 @@ export interface DraftListRow extends DraftHead {
   attachment_count: number;
 }
 
-interface FileRow {
+export interface FileRow {
   id: string;
   draft_id: string;
   filename: string;
@@ -98,6 +99,41 @@ function view(d: DraftRow, files: FileRow[]) {
     text: d.text_body,
     attachments: files.map((f) => ({ id: f.id, filename: f.filename, mime_type: f.mime_type, size: f.size, inline: false })),
   };
+}
+
+/** Waiting drafts (not scheduled or sending) that answer a message in `threadId`, oldest first, with their files. */
+export function threadDraftsStmts(env: Env, userId: string, threadId: string): [D1PreparedStatement, D1PreparedStatement] {
+  return [
+    env.DB.prepare(
+      `SELECT d.id, d.from_address, d.to_json, d.cc_json, d.bcc_json, d.subject, d.text_body, d.reply_to_message_id, d.updated_at, m.thread_id
+       FROM messages m
+       CROSS JOIN drafts d ON d.user_id = m.user_id AND d.reply_to_message_id = m.id
+       WHERE m.thread_id = ? AND m.user_id = ? AND d.send_at IS NULL
+       ORDER BY d.updated_at ASC, d.id ASC`,
+    ).bind(threadId, userId),
+    env.DB.prepare(
+      `SELECT a.*
+       FROM messages m
+       CROSS JOIN drafts d ON d.user_id = m.user_id AND d.reply_to_message_id = m.id
+       JOIN draft_attachments a ON a.draft_id = d.id
+       WHERE m.thread_id = ? AND m.user_id = ? AND d.send_at IS NULL
+       ORDER BY a.rowid`,
+    ).bind(threadId, userId),
+  ];
+}
+
+export function buildDrafts(rows: DraftRow[], files: FileRow[]) {
+  if (rows.length === 0) return [];
+  const byDraft = new Map<string, FileRow[]>();
+  for (const f of files) {
+    let list = byDraft.get(f.draft_id);
+    if (!list) {
+      list = [];
+      byDraft.set(f.draft_id, list);
+    }
+    list.push(f);
+  }
+  return rows.map((d) => view(d, byDraft.get(d.id) ?? []));
 }
 
 export interface DraftListOptions {
@@ -407,6 +443,7 @@ export async function drafts(env: Env, u: Caller, req: Request, path: string, ur
       thread_id: threadId,
       updated_at: now,
     };
+    await scheduleNotifyWatchers(env, u.id, ctx);
     // Saying what was forwarded is how a client tells this worker from one that ignored the request.
     const extra = forwarded ? { forwarded: { messages: forwarded.messages, attachments: forwarded.files.length } } : {};
     return json({ ok: true, draft: view(made, storedFiles), ...extra });
@@ -440,6 +477,7 @@ export async function drafts(env: Env, u: Caller, req: Request, path: string, ur
     ]);
     if (!gone.meta.changes) return busy(env, u.id, id);
     if (draft.files.length) await env.BUCKET.delete(draft.files.map((x) => x.r2_key)).catch(() => {});
+    await scheduleNotifyWatchers(env, u.id, ctx);
     return json({ ok: true });
   }
   if (method !== "PATCH") return notAllowed();
@@ -513,5 +551,6 @@ export async function drafts(env: Env, u: Caller, req: Request, path: string, ur
     text_body: text,
     updated_at: updatedAt,
   };
+  await scheduleNotifyWatchers(env, u.id, ctx);
   return json({ ok: true, draft: view(updated, [...kept, ...addedFiles]) });
 }

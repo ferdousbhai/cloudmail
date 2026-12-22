@@ -88,6 +88,19 @@ test("archiving, marking read, screening, and deleting notify connected watchers
   expect(mine.received).toEqual([NOTICE, NOTICE, NOTICE, NOTICE]);
 });
 
+test("creating, editing, and deleting drafts notify the user's connected watchers", async () => {
+  const sara = await inviteSara();
+  const mine = (await watch(OWNER_TOKEN)) as FakeSocket;
+  const hers = (await watch(sara)) as FakeSocket;
+
+  const made = await api<{ draft: { id: string } }>(OWNER_TOKEN, "POST", "/api/drafts", { text: "v1" });
+  expect(made.status).toBe(200);
+  expect((await api(OWNER_TOKEN, "PATCH", `/api/drafts/${made.body.draft.id}`, { text: "v2" })).status).toBe(200);
+  expect((await api(OWNER_TOKEN, "DELETE", `/api/drafts/${made.body.draft.id}`)).status).toBe(200);
+  expect(mine.received).toEqual([NOTICE, NOTICE, NOTICE]);
+  expect(hers.received).toEqual([]);
+});
+
 test("the socket is refused without a valid token, and without an upgrade", async () => {
   expect(await watch("")).toBe(401);
   expect(await watch("cm_nope")).toBe(401);

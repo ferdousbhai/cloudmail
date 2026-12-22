@@ -171,10 +171,10 @@ const pendingEchoes = [];
 function notifiesWatchers(method, path, body) {
   if (method === "GET" || method === "HEAD") return false;
   const clean = path.split("?")[0];
-  if (method === "DELETE") return /^\/api\/(threads|labels)\/[^/]+$/.test(clean);
-  if (method === "PATCH") return /^\/api\/labels\/[^/]+$/.test(clean);
+  if (method === "DELETE") return /^\/api\/(threads|labels|drafts)\/[^/]+$/.test(clean);
+  if (method === "PATCH") return /^\/api\/(labels|drafts)\/[^/]+$/.test(clean);
   if (method !== "POST") return false;
-  if (clean === "/api/send" || clean === "/api/labels") return true;
+  if (clean === "/api/send" || clean === "/api/labels" || clean === "/api/drafts") return true;
   if (/^\/api\/senders\/[^/]+$/.test(clean)) return true;
   if (/^\/api\/drafts\/[\w-]+\/send$/.test(clean)) return true;
   if (/^\/api\/threads\/[\w-]+\/(move|read|star)$/.test(clean)) return true;
@@ -271,7 +271,7 @@ const S = {
   loading: true,
   hasMore: false,
   /** The thread or sender or draft picked in the list. @type {string|null} */ selected: null,
-  /** @type {{thread: Thread, messages: any[], state?: any}|null} */ open: null,
+  /** @type {{thread: Thread, messages: any[], drafts?: any[], state?: any}|null} */ open: null,
   /** Threads whose remote images were asked for. */ images: new Set(),
   /** Messages unfolded by hand. */ unfolded: new Set(),
   /** @type {Record<string, number>} */ counts: {},
@@ -1082,7 +1082,7 @@ function parseSearch(q) {
 const REMOTE_RE = /(?:src|background|srcset|poster)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\//i;
 const PREVIEWABLE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain|text\/csv)$/;
 
-/** @typedef {{thread: Thread, messages: any[], state?: any, reply_notes?: string}} ThreadData */
+/** @typedef {{thread: Thread, messages: any[], drafts?: any[], state?: any, reply_notes?: string}} ThreadData */
 /** Bounded LRU of fetched thread payloads, strictly in tab RAM. @type {Map<string, ThreadData>} */
 const threadCache = new Map();
 /** Bounded LRU of live mounted `.thread-pane` DOM subtrees so revisiting a thread reuses its sandboxed iframes. @type {Map<string, HTMLElement>} */
@@ -1138,7 +1138,13 @@ function clearThreadCache() {
 function syncCachedRow(id, row) {
   const cached = threadCache.get(id);
   if (!cached) return false;
-  if (cached.thread.last_at !== row.last_at || cached.thread.message_count !== row.message_count || cached.thread.folder !== row.folder) {
+  if (
+    cached.thread.last_at !== row.last_at ||
+    cached.thread.message_count !== row.message_count ||
+    cached.thread.folder !== row.folder ||
+    Boolean(cached.thread.has_draft) !== Boolean(row.has_draft) ||
+    (row.has_draft && !Array.isArray(cached.drafts))
+  ) {
     return false;
   }
   cached.thread.unread = row.unread;
@@ -1218,7 +1224,7 @@ async function openThread(id, { force = false } = {}) {
       const local = /** @type {ThreadData} */ (idbEntry.data);
       cacheSet(id, local);
       const curRow = S.threads.find((t) => t.id === id);
-      const fresh = Boolean(curRow && syncCachedRow(id, curRow));
+      const fresh = Boolean(curRow && syncCachedRow(id, curRow) && !curRow.has_draft);
       idbTouchThread(idbEntry, epoch);
       finishOpenThread(id, local, { markRead: fresh });
       if (fresh) return;
@@ -1337,7 +1343,7 @@ function renderThread() {
       "div",
       { class: "thread-pane", "data-thread-id": thread.id },
       bar,
-      h("div", { class: "thread" }, h("h2", null, thread.subject), metaLine, h("div", { class: "notice-slot" }), h("div", { class: "msgs" })),
+      h("div", { class: "thread" }, h("h2", null, thread.subject), metaLine, h("div", { class: "notice-slot" }), h("div", { class: "msgs" }), h("div", { class: "drafts-slot" })),
     );
     els.read.append(pane);
     threadPanes.set(thread.id, pane);
@@ -1410,6 +1416,12 @@ function renderThread() {
     for (const [mid, node] of existing) {
       if (!keep.has(mid)) node.remove();
     }
+  }
+
+  const draftsSlot = pane.querySelector(".drafts-slot");
+  if (draftsSlot) {
+    const drafts = S.open.drafts ?? [];
+    fill(draftsSlot, drafts.map((d) => draftCard(d, thread.id)));
   }
 
   if (wasHidden) {
@@ -1492,6 +1504,142 @@ function fitFrame(frame) {
     frame.style.height = `${Math.max(doc.documentElement.scrollHeight, 48)}px`;
   } catch {
     // A frame that isn't ours to measure keeps its size.
+  }
+}
+
+/** @param {string} text */
+function draftBody(text) {
+  if (!text || !text.trim()) return [h("div", { class: "plain empty-draft" }, "(empty message)")];
+  const lines = text.replace(/\s+$/, "").split("\n");
+  /** @type {any[]} */ const out = [];
+  /** @type {string[]} */ let normal = [];
+  /** @type {string[]} */ let quoted = [];
+  const flushNormal = () => {
+    if (!normal.length) return;
+    out.push(h("div", { class: "plain" }, normal.join("\n")));
+    normal = [];
+  };
+  const flushQuoted = () => {
+    if (!quoted.length) return;
+    out.push(h("details", { class: "quoted" }, h("summary", null, "•••"), h("div", { class: "plain" }, quoted.join("\n"))));
+    quoted = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const nextQuoted = i + 1 < lines.length && lines[i + 1].startsWith(">");
+    const isAttr = line.trimEnd().endsWith("wrote:") && nextQuoted;
+    if (line.startsWith(">") || (isAttr && !quoted.length)) {
+      flushNormal();
+      quoted.push(line);
+    } else {
+      flushQuoted();
+      normal.push(line);
+    }
+  }
+  flushQuoted();
+  flushNormal();
+  return out;
+}
+
+/** @param {any} d @param {string} threadId */
+function draftCard(d, threadId) {
+  const rcpt = [
+    d.to?.length ? `to ${d.to.map(who).join(", ")}` : "",
+    d.cc?.length ? `cc ${d.cc.map(who).join(", ")}` : "",
+    d.bcc?.length ? `bcc ${d.bcc.map(who).join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const files = (d.attachments ?? []).filter((/** @type {any} */ a) => !a.inline);
+  return h(
+    "article",
+    { class: "msg draft-card", "data-draft-id": d.id },
+    h(
+      "div",
+      { class: "msg-head" },
+      h("div", null, h("span", { class: "draft-badge" }, "Draft"), d.from ? [" ", h("span", { class: "addr" }, d.from)] : null),
+      h(
+        "div",
+        { class: "draft-actions" },
+        h("span", { class: "date", title: fullFmt.format(d.updated_at) }, when(d.updated_at)),
+        h("button", { class: "draft-btn", onclick: () => openDraft(d.id) }, "Edit"),
+        h("button", { class: "draft-discard", onclick: () => discardDraft(d.id, threadId) }, "Discard"),
+      ),
+      h("div", { class: "to" }, rcpt || "(no recipient yet)"),
+    ),
+    ...draftBody(d.text),
+    files.length ? h("div", { class: "atts" }, files.map(attachmentChip)) : null,
+  );
+}
+
+/** @param {string} id @param {string} threadId */
+async function discardDraft(id, threadId) {
+  if (!confirm("Discard this draft?")) return;
+  try {
+    await api(`/api/drafts/${id}`, { method: "DELETE" });
+  } catch (e) {
+    toast(e.message, { bad: true });
+    return;
+  }
+  if (C?.id === id) {
+    clearTimeout(C.timer);
+    C.el.remove();
+    C = null;
+  }
+  removeThreadDraft(id, threadId);
+  toast("Draft discarded.");
+  loadCounts();
+  if (S.view === "drafts") loadList();
+}
+
+/** @param {any} draft */
+function upsertThreadDraft(draft) {
+  const tid = draft?.thread_id;
+  if (!tid) return;
+  const cached = threadCache.get(tid);
+  if (cached) {
+    const rest = (cached.drafts ?? []).filter((x) => x.id !== draft.id);
+    cached.drafts = [...rest, draft].sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id));
+    cached.thread.has_draft = true;
+    idbSaveThread(tid, cached);
+  }
+  const row = S.threads.find((t) => t.id === tid);
+  if (row && !row.has_draft) {
+    row.has_draft = true;
+    persistCurrentView();
+    renderList();
+  }
+  if (S.open?.thread.id === tid) {
+    if (S.open !== cached) {
+      const rest = (S.open.drafts ?? []).filter((x) => x.id !== draft.id);
+      S.open.drafts = [...rest, draft].sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id));
+      S.open.thread.has_draft = true;
+      idbSaveThread(tid, S.open);
+    }
+    renderThread();
+  }
+}
+
+/** @param {string} draftId @param {string|null} threadId */
+function removeThreadDraft(draftId, threadId) {
+  const targets = threadId ? [threadId] : [...threadCache.keys()];
+  for (const tid of targets) {
+    const cached = threadCache.get(tid);
+    if (!cached?.drafts?.some((x) => x.id === draftId)) continue;
+    cached.drafts = cached.drafts.filter((x) => x.id !== draftId);
+    cached.thread.has_draft = cached.drafts.length > 0;
+    idbSaveThread(tid, cached);
+    const row = S.threads.find((t) => t.id === tid);
+    if (row) {
+      row.has_draft = cached.thread.has_draft;
+      persistCurrentView();
+      renderList();
+    }
+    if (S.open?.thread.id === tid) {
+      S.open.drafts = cached.drafts;
+      S.open.thread.has_draft = cached.thread.has_draft;
+      renderThread();
+    }
   }
 }
 
@@ -2089,7 +2237,7 @@ function signedOut() {
  * The open draft. Everything typed is kept in the Worker as a draft (a second or two later), so closing the window
  * loses nothing; sending is the draft's.
  * A forward's draft is made by the Worker as it opens; closed untouched, it is taken back.
- * @type {null | {id: string|null, from: string, to: string, cc: string, bcc: string, subject: string, text: string, reply_to_message_id: string|null, files: any[], pending: any[], dirty: boolean, saving: Promise<void>|null, el: any, status: any, filesEl: any, timer: number, showCc: boolean, forward: boolean, edited: boolean}}
+ * @type {null | {id: string|null, from: string, to: string, cc: string, bcc: string, subject: string, text: string, reply_to_message_id: string|null, thread_id: string|null, files: any[], pending: any[], dirty: boolean, saving: Promise<void>|null, el: any, status: any, filesEl: any, timer: number, showCc: boolean, forward: boolean, edited: boolean}}
  */
 let C = null;
 
@@ -2108,6 +2256,7 @@ function openCompose(init) {
     subject: init.subject ?? "",
     text: init.text ?? "",
     reply_to_message_id: init.reply_to_message_id ?? null,
+    thread_id: init.thread_id ?? null,
     files: init.attachments ?? [],
     pending: [],
     dirty: !init.id && !!(init.to || init.subject || init.text),
@@ -2304,10 +2453,12 @@ async function save(c) {
         ? await api(`/api/drafts/${c.id}`, { method: "PATCH", body: { ...body, keep_attachments: c.files.map((/** @type {any} */ f) => f.id) } })
         : await api("/api/drafts", { method: "POST", body: { ...body, reply_to_message_id: c.reply_to_message_id ?? undefined } });
       c.id = r.draft.id;
+      c.thread_id = r.draft.thread_id ?? c.thread_id;
       c.files = r.draft.attachments;
       c.pending = c.pending.filter((/** @type {any} */ p) => !pending.includes(p));
       c.status.textContent = "Saved";
       if (C === c) renderFiles();
+      upsertThreadDraft(r.draft);
     } catch (e) {
       c.dirty = true;
       c.status.textContent = `Not saved: ${e.message}`;
@@ -2353,7 +2504,10 @@ async function discard() {
   clearTimeout(c.timer);
   c.el.remove();
   while (c.saving) await c.saving.catch(() => {});
-  if (c.id) await api(`/api/drafts/${c.id}`, { method: "DELETE" }).catch(() => {});
+  if (c.id) {
+    await api(`/api/drafts/${c.id}`, { method: "DELETE" }).catch(() => {});
+    removeThreadDraft(c.id, c.thread_id);
+  }
   toast("Draft discarded.");
   loadCounts();
   if (S.view === "drafts" || c.reply_to_message_id) loadList();
@@ -2383,6 +2537,7 @@ async function send() {
   }
   C = null;
   c.el.remove();
+  removeThreadDraft(id, c.thread_id);
   toast(`Sending in ${UNDO_S} seconds…`, {
     action: "Undo",
     ms: UNDO_S * 1000,
@@ -2390,6 +2545,7 @@ async function send() {
       try {
         await api(`/api/drafts/${id}/schedule`, { method: "DELETE" });
         openDraft(id);
+        if (c.thread_id && S.open?.thread.id === c.thread_id) openThread(c.thread_id, { force: true });
       } catch (e) {
         toast(e.status === 409 ? "Too late: it's on its way." : e.message, { bad: true });
       }
@@ -2443,6 +2599,7 @@ function reply(all) {
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     text: `\n\nOn ${fullFmt.format(m.date)}, ${who(m.from)} wrote:\n${quoted}\n`,
     reply_to_message_id: m.id,
+    thread_id: thread.id,
   });
 }
 
@@ -2560,7 +2717,7 @@ function reconcileCachedThreads() {
   for (const [cid, cached] of [...threadCache.entries()]) {
     const row = rowsById.get(cid);
     if (row) {
-      if (!syncCachedRow(cid, row)) {
+      if (!syncCachedRow(cid, row) || row.has_draft || (cached.drafts?.length ?? 0) > 0) {
         evictThread(cid, { persist: true });
         if (cid === openId) reopenOpen = true;
       } else {
@@ -2569,6 +2726,9 @@ function reconcileCachedThreads() {
       }
     } else if (cid !== openId) {
       evictThread(cid);
+    } else if (cached.thread.has_draft || (cached.drafts?.length ?? 0) > 0) {
+      evictThread(cid, { persist: true });
+      reopenOpen = true;
     }
   }
   if (openId && reopenOpen) openThread(openId, { force: true });

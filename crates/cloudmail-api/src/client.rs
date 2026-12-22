@@ -353,7 +353,42 @@ impl Client {
     }
 
     pub fn thread(&self, id: &str) -> Result<ThreadDetail> {
-        self.get(&format!("/api/threads/{}", Self::enc(id)))
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            thread: ThreadSummary,
+            messages: Vec<Message>,
+            #[serde(default)]
+            drafts: Option<Vec<Draft>>,
+            #[serde(default)]
+            reply_notes: String,
+        }
+        let wire: Wire = self.get(&format!("/api/threads/{}", Self::enc(id)))?;
+        let drafts = match wire.drafts {
+            Some(drafts) => drafts,
+            // Older workers omit `drafts` from GET /api/threads/:id; load them via `/api/drafts?thread_id=`.
+            None if wire.thread.has_draft => self.thread_drafts(id),
+            None => Vec::new(),
+        };
+        Ok(ThreadDetail {
+            thread: wire.thread,
+            messages: wire.messages,
+            drafts,
+            reply_notes: wire.reply_notes,
+        })
+    }
+
+    fn thread_drafts(&self, thread_id: &str) -> Vec<Draft> {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            drafts: Vec<DraftSummary>,
+        }
+        let path = format!("/api/drafts?thread_id={}&limit=50", Self::enc(thread_id));
+        let Ok(page) = self.get::<Page>(&path) else {
+            return Vec::new();
+        };
+        let mut drafts: Vec<Draft> = page.drafts.into_iter().filter_map(|s| self.draft(&s.id).ok()).collect();
+        drafts.sort_by(|a, b| (a.updated_at, &a.id).cmp(&(b.updated_at, &b.id)));
+        drafts
     }
 
     /// Moves a thread to "inbox" or "archive".
@@ -1166,6 +1201,79 @@ mod tests {
         assert_eq!(
             (all.drafts[0].snippet.as_str(), all.drafts[0].attachment_count),
             ("First go.", 1)
+        );
+    }
+
+    #[test]
+    fn thread_reads_inline_drafts_and_falls_back_on_older_worker() {
+        // Current worker returns `drafts` directly in GET /api/threads/:id (1 RTT).
+        let (url, paths) = spawn_http_mock(|path| {
+            assert_eq!(path, "/api/threads/t_1");
+            (
+                200,
+                serde_json::json!({
+                    "thread": { "id": "t_1", "subject": "Hi", "has_draft": true },
+                    "messages": [{ "id": "m_1", "thread_id": "t_1", "text": "Hello" }],
+                    "drafts": [{ "id": "d_1", "thread_id": "t_1", "reply_to_message_id": "m_1", "text": "Working reply", "updated_at": 1000 }],
+                    "reply_notes": ""
+                })
+                .to_string(),
+            )
+        });
+        let detail = client(url).thread("t_1").unwrap();
+        assert_eq!(detail.drafts.len(), 1);
+        assert_eq!(detail.drafts[0].text, "Working reply");
+        assert_eq!(paths.lock().unwrap().as_slice(), &["/api/threads/t_1"]);
+
+        // Older worker omits `drafts` while `has_draft` is true: client fetches via `/api/drafts?thread_id=`.
+        let (old_url, old_paths) = spawn_http_mock(|path| {
+            match path {
+            "/api/threads/t_1" => (
+                200,
+                serde_json::json!({
+                    "thread": { "id": "t_1", "subject": "Hi", "has_draft": true },
+                    "messages": [{ "id": "m_1", "thread_id": "t_1", "text": "Hello" }],
+                    "reply_notes": ""
+                })
+                .to_string(),
+            ),
+            "/api/drafts?thread_id=t_1&limit=50" => (
+                200,
+                serde_json::json!({
+                    "drafts": [
+                        { "id": "d_2", "thread_id": "t_1", "reply_to_message_id": "m_1", "snippet": "Later", "updated_at": 2000 },
+                        { "id": "d_1", "thread_id": "t_1", "reply_to_message_id": "m_1", "snippet": "Earlier", "updated_at": 1000 }
+                    ]
+                })
+                .to_string(),
+            ),
+            "/api/drafts/d_1" => (
+                200,
+                serde_json::json!({ "draft": { "id": "d_1", "thread_id": "t_1", "text": "Earlier", "updated_at": 1000 } })
+                    .to_string(),
+            ),
+            "/api/drafts/d_2" => (
+                200,
+                serde_json::json!({ "draft": { "id": "d_2", "thread_id": "t_1", "text": "Later", "updated_at": 2000 } })
+                    .to_string(),
+            ),
+            _ => (404, r#"{"error":"not found"}"#.into()),
+        }
+        });
+        let old_detail = client(old_url).thread("t_1").unwrap();
+        assert_eq!(
+            old_detail.drafts.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["d_1", "d_2"]
+        );
+        assert_eq!(old_detail.drafts[0].text, "Earlier");
+        assert_eq!(
+            old_paths.lock().unwrap().as_slice(),
+            &[
+                "/api/threads/t_1",
+                "/api/drafts?thread_id=t_1&limit=50",
+                "/api/drafts/d_2",
+                "/api/drafts/d_1",
+            ]
         );
     }
 }

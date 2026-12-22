@@ -565,6 +565,9 @@ pub struct SendResponse {
 pub struct ThreadDetail {
     pub thread: ThreadSummary,
     pub messages: Vec<Message>,
+    /// Waiting drafts answering a message in this thread, oldest first. Empty when none wait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<Draft>,
     /// The reply notes of the mailbox the thread came to: what a reply should follow. Empty when it has none (and
     /// from a worker from before them).
     #[serde(default)]
