@@ -38,6 +38,7 @@
 {"do":"wait","dialog":null}
 {"do":"wait","role":"window","name":"New message","visible":false}
 {"do":"wait","toasts":["Saved to Drafts"]}
+{"do":"wait","role":"label","name":"2","in":{"role":"list-item","name":"Drafts"},"visible":true}
 
 # 5 is Drafts: the one just saved over the one that was written for you, each headed by whom it is to. j and k move
 # along them without opening anything.
@@ -85,6 +86,7 @@
 {"do":"click","role":"button","name":"Save draft"}
 {"do":"wait","role":"window","name":"Draft","visible":false}
 {"do":"wait","toasts":["Saved to Drafts"]}
+{"do":"wait","role":"label","name":"2","in":{"role":"list-item","name":"Drafts"},"visible":true}
 {"do":"wait","role":"list-item","name":"Lake photos, at last!","visible":true}
 
 # Sent from its window, it is a draft no more.
@@ -99,6 +101,7 @@
 {"do":"wait","toasts":["Sent"]}
 {"do":"wait","role":"list-item","name":"Lake photos, at last!","visible":false}
 {"do":"wait","role":"label","name":"1 draft","visible":true}
+{"do":"wait","role":"label","name":"1","in":{"role":"list-item","name":"Drafts"},"visible":true}
 
 # Discard in its window deletes the draft, and so does # in the list, after asking.
 {"do":"key","keys":"j"}
@@ -130,6 +133,7 @@
 {"do":"wait","dialog":null}
 {"do":"wait","role":"list-item","name":"(no subject)","visible":false}
 {"do":"wait","role":"label","name":"No drafts.\n\nA message you save instead of sending waits here.\nEnter opens one to change or send it.","visible":true}
+{"do":"wait","role":"label","name":"1","in":{"role":"list-item","name":"Drafts"},"visible":false}
 
 # A worker from before drafts (the stand-in is one after a search for "worker old") keeps none: Drafts says how to
 # update it in a line over the list, and a message saved there stays in its window with the reason. Updated, the

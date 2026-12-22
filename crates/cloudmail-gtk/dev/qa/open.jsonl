@@ -5,7 +5,7 @@
 # Started so, the window shows that thread: its row in the Inbox is the selected one, it is read, and the reader's
 # actions are there.
 {"do":"wait","role":"list-item","name":"Autumn catalogue","selected":true}
-{"do":"wait","role":"label","name":"5 conversations · 1 unread"}
+{"do":"wait","role":"label","name":"5 threads · 1 unread"}
 {"do":"wait","role":"button","name":"Reply (r)","visible":true}
 {"do":"wait","role":"button","name":"Archive (e)","visible":true}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","selected":false}
@@ -49,7 +49,7 @@
 
 # A thread that is gone says so, over the Inbox with nothing selected.
 {"do":"action","name":"app.open-link","parameter":"'cloudmail:thread/t99'"}
-{"do":"wait","toasts":["Couldn't open conversation: not found"]}
+{"do":"wait","toasts":["Couldn't open thread: not found"]}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","visible":true,"selected":false}
 {"do":"wait","role":"button","name":"Reply (r)","visible":false}
 

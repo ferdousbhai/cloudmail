@@ -33,6 +33,7 @@ struct ClientInner {
     auth_header: String,
     http: HttpClient,
     boot_unsupported: AtomicBool,
+    views_unsupported: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -63,6 +64,7 @@ impl Client {
                 auth_header: format!("Bearer {}", config.api_token),
                 http: http_client(),
                 boot_unsupported: AtomicBool::new(false),
+                views_unsupported: AtomicBool::new(false),
             }),
         }
     }
@@ -194,6 +196,35 @@ impl Client {
 
     pub fn counts(&self) -> Result<Counts> {
         self.get("/api/counts")
+    }
+
+    /// Whether `/api/views` already returned 404 on this worker (pre-web worker).
+    pub fn views_unsupported(&self) -> bool {
+        self.inner.views_unsupported.load(Ordering::Relaxed)
+    }
+
+    /// Fallback draft count from `/api/views` for workers deployed before `/api/counts` and `/api/boot` included `drafts`.
+    pub fn draft_count(&self) -> Option<i64> {
+        if self.views_unsupported() {
+            return None;
+        }
+        #[derive(serde::Deserialize)]
+        struct Views {
+            #[serde(default)]
+            counts: ViewsCounts,
+        }
+        #[derive(Default, serde::Deserialize)]
+        struct ViewsCounts {
+            drafts: Option<i64>,
+        }
+        match self.get::<Views>("/api/views") {
+            Ok(v) => v.counts.drafts,
+            Err(e) if e.kind == ErrorKind::NotFound => {
+                self.inner.views_unsupported.store(true, Ordering::Relaxed);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// Tries the single-request `/api/boot` endpoint; returns `Ok(None)` when talking to an older Worker (404).
@@ -1054,7 +1085,7 @@ mod tests {
                     "user": { "name": "owner", "role": "admin" },
                     "identities": [{ "name": "Me", "email": "me@example.org" }],
                     "default_identity": { "name": "Me", "email": "me@example.org" },
-                    "counts": { "screener": 1, "inbox": 2, "inbox_unread": 1 },
+                    "counts": { "screener": 1, "inbox": 2, "inbox_unread": 1, "drafts": 3 },
                     "labels": [{ "id": "l_1", "name": "Work", "color": "#1d76db", "threads": 1, "unread": 1 }],
                     "screener": [{ "email": "new@example.net", "name": "New", "thread_count": 1, "last_at": 100 }],
                     "threads": [{ "id": "t_1", "subject": "Hello", "folder": "inbox", "unread": true, "last_at": 200 }]
@@ -1066,6 +1097,7 @@ mod tests {
         let boot = client.boot("inbox", 50, false).unwrap();
         assert_eq!(boot.user.as_ref().map(|u| u.is_admin()), Some(true));
         assert_eq!(boot.counts.inbox_unread, 1);
+        assert_eq!(boot.counts.drafts, Some(3));
         assert_eq!(boot.labels.len(), 1);
         assert_eq!(boot.screener.len(), 1);
         assert_eq!(boot.threads.len(), 1);
@@ -1114,6 +1146,24 @@ mod tests {
             !paths.lock().unwrap().iter().any(|p| p.starts_with("/api/boot")),
             "should cache boot_unsupported after 404"
         );
+    }
+
+    #[test]
+    fn draft_count_falls_back_to_views_and_caches_404() {
+        let (url, paths) = spawn_http_mock(|path| match path {
+            "/api/views" => (200, r#"{"counts":{"drafts":4,"inbox_unread":1}}"#.into()),
+            _ => (404, r#"{"error":"not found"}"#.into()),
+        });
+        let c = client(url);
+        assert_eq!(c.draft_count(), Some(4));
+        assert_eq!(paths.lock().unwrap().as_slice(), &["/api/views"]);
+
+        let (url404, paths404) = spawn_http_mock(|_| (404, r#"{"error":"not found"}"#.into()));
+        let old = client(url404);
+        assert_eq!(old.draft_count(), None);
+        assert!(old.views_unsupported());
+        assert_eq!(old.draft_count(), None);
+        assert_eq!(paths404.lock().unwrap().as_slice(), &["/api/views"]);
     }
 
     fn param(path: &str, name: &str) -> Option<String> {

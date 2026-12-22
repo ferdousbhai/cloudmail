@@ -923,7 +923,7 @@ Star, label and forward (Gmail's ways, beside the Screener, Inbox and Archive, w
 A thread's `starred` and `labels` ([{id, name, color}]) come with it everywhere threads are listed. A label is
 named by its name (any case) or its ID. A forward quotes the message under the note (`-m`) the way Gmail does
 (From, Date, Subject, To, Cc) with its attachments, from the mailbox the thread came to (else your first, or
-`--from`), as a new conversation;
+`--from`), as a new thread;
 it goes through a draft, so a send that fails leaves the draft to send with `draft send`. A worker older than
 this cloudmail has none of these: `worker_outdated`, until `cloudmail setup` updates it.
 

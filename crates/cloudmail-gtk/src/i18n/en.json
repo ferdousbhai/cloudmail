@@ -42,15 +42,15 @@
   "Copy of every message to": "Copy of every message to",
   "Couldn't attach: {}": "Couldn't attach: {}",
   "Couldn't check for new mail: {}": "Couldn't check for new mail: {}",
-  "Couldn't delete conversation: {}": "Couldn't delete conversation: {}",
+  "Couldn't delete thread: {}": "Couldn't delete thread: {}",
   "Couldn't delete the draft: {}": "Couldn't delete the draft: {}",
   "Couldn't delete the label: {}": "Couldn't delete the label: {}",
   "Couldn't forward: {}": "Couldn't forward: {}",
   "Couldn't keep this draft on disk: {}": "Couldn't keep this draft on disk: {}",
   "Couldn't load mail\n\n{}\n\nPress R to retry": "Couldn't load mail\n\n{}\n\nPress R to retry",
   "Couldn't load your addresses: {}": "Couldn't load your addresses: {}",
-  "Couldn't move conversation: {}": "Couldn't move conversation: {}",
-  "Couldn't open conversation: {}": "Couldn't open conversation: {}",
+  "Couldn't move thread: {}": "Couldn't move thread: {}",
+  "Couldn't open thread: {}": "Couldn't open thread: {}",
   "Couldn't open the draft: {}": "Couldn't open the draft: {}",
   "Couldn't open the file chooser: {}": "Couldn't open the file chooser: {}",
   "Couldn't refresh the list: {}": "Couldn't refresh the list: {}",
@@ -66,7 +66,7 @@
   "Delete": "Delete",
   "Delete (#)": "Delete (#)",
   "Delete the label {}?": "Delete the label {}?",
-  "Delete this conversation?": "Delete this conversation?",
+  "Delete this thread?": "Delete this thread?",
   "Delete this draft?": "Delete this draft?",
   "Delete {}": "Delete {}",
   "Deleted": "Deleted",
@@ -85,8 +85,8 @@
   "Focus the message (scroll with arrows/space)": "Focus the message (scroll with arrows/space)",
   "Forward": "Forward",
   "Forward (f)": "Forward (f)",
-  "Forward the whole conversation": "Forward the whole conversation",
-  "Forward the whole conversation (F)": "Forward the whole conversation (F)",
+  "Forward the whole thread": "Forward the whole thread",
+  "Forward the whole thread (F)": "Forward the whole thread (F)",
   "From": "From",
   "General": "General",
   "Give them a name first: it's how you refer to them, like sam.": "Give them a name first: it's how you refer to them, like sam.",
@@ -96,9 +96,9 @@
   "Invite someone": "Invite someone",
   "It has not been sent.": "It has not been sent.",
   "It's deleted for good, with its attachments.": "It's deleted for good, with its attachments.",
-  "Its conversations stay where they are.": "Its conversations stay where they are.",
+  "Its threads stay where they are.": "Its threads stay where they are.",
   "Keep editing": "Keep editing",
-  "Keeps recent conversations and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.": "Keeps recent conversations and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.",
+  "Keeps recent threads and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.": "Keeps recent threads and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.",
   "Label": "Label",
   "Label deleted": "Label deleted",
   "Labels": "Labels",
@@ -133,13 +133,13 @@
   "No": "No",
   "No addresses yet": "No addresses yet",
   "No drafts.\n\nA message you save instead of sending waits here.\nEnter opens one to change or send it.": "No drafts.\n\nA message you save instead of sending waits here.\nEnter opens one to change or send it.",
-  "No labels yet. Press l on a conversation to make one.": "No labels yet. Press l on a conversation to make one.",
+  "No labels yet. Press l on a thread to make one.": "No labels yet. Press l on a thread to make one.",
   "No labels yet: make one below.": "No labels yet: make one below.",
   "No matches.": "No matches.",
-  "Nothing has this label.\n\nPress l to label the conversation you are reading.": "Nothing has this label.\n\nPress l to label the conversation you are reading.",
+  "Nothing has this label.\n\nPress l to label the thread you are reading.": "Nothing has this label.\n\nPress l to label the thread you are reading.",
   "Nothing here.": "Nothing here.",
   "Nothing selected": "Nothing selected",
-  "Nothing starred.\n\nPress s to star the conversation you are reading.": "Nothing starred.\n\nPress s to star the conversation you are reading.",
+  "Nothing starred.\n\nPress s to star the thread you are reading.": "Nothing starred.\n\nPress s to star the thread you are reading.",
   "Only you so far: invite someone below.": "Only you so far: invite someone below.",
   "Opened the {n} drafts kept from last time": {
     "one": "Opened the draft kept from last time",
@@ -174,8 +174,8 @@
   "Search": "Search",
   "Search (is:starred and label:name narrow it)": "Search (is:starred and label:name narrow it)",
   "Search mail · ~ meaning": "Search mail · ~ meaning",
-  "Searching cached conversations…": "Searching cached conversations…",
-  "Searching locally loaded conversations…": "Searching locally loaded conversations…",
+  "Searching cached threads…": "Searching cached threads…",
+  "Searching locally loaded threads…": "Searching locally loaded threads…",
   "Semantic matches in cached mail · local Recall": "Semantic matches in cached mail · local Recall",
   "Semantic matches in loaded mail · local Recall": "Semantic matches in loaded mail · local Recall",
   "Semantic search": "Semantic search",
@@ -229,14 +229,6 @@
   "the background task crashed": "the background task crashed",
   "their addresses, comma-separated": "their addresses, comma-separated",
   "to {}": "to {}",
-  "{n} conversations": {
-    "one": "{n} conversation",
-    "other": "{n} conversations"
-  },
-  "{n} conversations · {} unread": {
-    "one": "{n} conversation · {} unread",
-    "other": "{n} conversations · {} unread"
-  },
   "{n} drafts": {
     "one": "{n} draft",
     "other": "{n} drafts"
@@ -261,17 +253,25 @@
     "one": "{n} thing the window does in the background failed: {}",
     "other": "{n} things the window does in the background failed: {}"
   },
-  "{n}+ conversations": {
-    "one": "{n}+ conversations",
-    "other": "{n}+ conversations"
+  "{n} threads": {
+    "one": "{n} thread",
+    "other": "{n} threads"
   },
-  "{n}+ conversations · {} unread": {
-    "one": "{n}+ conversations · {} unread",
-    "other": "{n}+ conversations · {} unread"
+  "{n} threads · {} unread": {
+    "one": "{n} thread · {} unread",
+    "other": "{n} threads · {} unread"
   },
   "{n}+ drafts": {
     "one": "{n}+ drafts",
     "other": "{n}+ drafts"
+  },
+  "{n}+ threads": {
+    "one": "{n}+ threads",
+    "other": "{n}+ threads"
+  },
+  "{n}+ threads · {} unread": {
+    "one": "{n}+ threads · {} unread",
+    "other": "{n}+ threads · {} unread"
   },
   "{}\n\nIt is kept as a draft and opens when Cloudmail next starts.": "{}\n\nIt is kept as a draft and opens when Cloudmail next starts.",
   "{} at {}": "{} at {}",

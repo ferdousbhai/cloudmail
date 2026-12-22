@@ -391,7 +391,8 @@ function countsStmt(env: Env, userId: string) {
        (SELECT COUNT(*) FROM senders s WHERE s.user_id = ?1 AND s.status != 'blocked'
           AND EXISTS (SELECT 1 FROM threads t WHERE t.user_id = ?1 AND t.sender_email = s.email AND t.folder = 'screener')) AS screener,
        (SELECT COUNT(*) FROM threads WHERE user_id = ?1 AND folder = 'inbox') AS inbox,
-       (SELECT COUNT(*) FROM threads WHERE user_id = ?1 AND folder = 'inbox' AND unread = 1) AS inbox_unread`,
+       (SELECT COUNT(*) FROM threads WHERE user_id = ?1 AND folder = 'inbox' AND unread = 1) AS inbox_unread,
+       (SELECT COUNT(*) FROM drafts WHERE user_id = ?1) AS drafts`,
   ).bind(userId);
 }
 
@@ -434,10 +435,11 @@ async function boot(env: Env, u: Caller, url: URL): Promise<Response> {
   ]);
 
   const ids = idRes.results as Address[];
-  const counts = (countsRes.results[0] ?? { screener: 0, inbox: 0, inbox_unread: 0 }) as {
+  const counts = (countsRes.results[0] ?? { screener: 0, inbox: 0, inbox_unread: 0, drafts: 0 }) as {
     screener: number;
     inbox: number;
     inbox_unread: number;
+    drafts: number;
   };
   const userLabels = labelsRes.results as (Label & { threads: number; unread: number })[];
   const screener = (screenerRes.results as Record<string, unknown>[]).map((r) => ({ ...r, name: r.name ?? "" }));
@@ -921,7 +923,7 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
   }
 
   if (method === "GET" && path === "/api/counts") {
-    const row = await countsStmt(env, u.id).first<{ screener: number; inbox: number; inbox_unread: number }>();
+    const row = await countsStmt(env, u.id).first<{ screener: number; inbox: number; inbox_unread: number; drafts: number }>();
     return json(row);
   }
 

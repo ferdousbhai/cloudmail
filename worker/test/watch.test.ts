@@ -180,6 +180,7 @@ test("GET /api/boot collapses startup data into one user-scoped private no-store
   await api(OWNER_TOKEN, "POST", "/api/labels", { name: "Work", color: "#1d76db" });
   const unreadThread = ownerInbox.find((t) => t.subject === "Owner unread")!;
   await api(OWNER_TOKEN, "POST", `/api/threads/${unreadThread.id}/labels`, { add: ["Work"] });
+  expect((await api(OWNER_TOKEN, "POST", "/api/drafts", { subject: "Owner draft", text: "WIP" })).status).toBe(200);
 
   // Unauthenticated callers are rejected.
   expect((await request(env, "", "GET", "/api/boot")).status).toBe(401);
@@ -192,7 +193,7 @@ test("GET /api/boot collapses startup data into one user-scoped private no-store
     user: { name: string; role: string };
     identities: { email: string }[];
     default_identity: { email: string } | null;
-    counts: { screener: number; inbox: number; inbox_unread: number };
+    counts: { screener: number; inbox: number; inbox_unread: number; drafts: number };
     labels: { name: string }[];
     screener: { email: string }[];
     threads: { id: string; subject: string; unread: boolean; labels: { name: string }[] }[];
@@ -200,7 +201,7 @@ test("GET /api/boot collapses startup data into one user-scoped private no-store
   expect(ownerBoot.user).toEqual({ name: "owner", role: "admin" });
   expect(ownerBoot.identities.map((i) => i.email)).toEqual([ME]);
   expect(ownerBoot.default_identity?.email).toBe(ME);
-  expect(ownerBoot.counts).toEqual({ screener: 1, inbox: 2, inbox_unread: 1 });
+  expect(ownerBoot.counts).toEqual({ screener: 1, inbox: 2, inbox_unread: 1, drafts: 1 });
   expect(ownerBoot.labels.map((l) => l.name)).toEqual(["Work"]);
   expect(ownerBoot.screener.map((s) => s.email)).toEqual(["new@example.net"]);
   expect(ownerBoot.threads).toHaveLength(2);
@@ -219,7 +220,7 @@ test("GET /api/boot collapses startup data into one user-scoped private no-store
   const saraBoot = (await api<typeof ownerBoot>(sara, "GET", "/api/boot?folder=inbox")).body;
   expect(saraBoot.user).toEqual({ name: "sara", role: "user" });
   expect(saraBoot.identities.map((i) => i.email)).toEqual([SARA]);
-  expect(saraBoot.counts).toEqual({ screener: 1, inbox: 0, inbox_unread: 0 });
+  expect(saraBoot.counts).toEqual({ screener: 1, inbox: 0, inbox_unread: 0, drafts: 0 });
   expect(saraBoot.labels).toEqual([]);
   expect(saraBoot.screener.map((s) => s.email)).toEqual(["bob@example.net"]);
   expect(saraBoot.threads).toEqual([]);

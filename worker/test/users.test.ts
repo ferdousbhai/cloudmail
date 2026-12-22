@@ -185,7 +185,7 @@ test("each user sees only their own mail", async () => {
   // Search, the Screener, counts and identities.
   expect((await api<Threads>(sara, "GET", "/api/threads?q=secret")).body.threads.map((t) => t.subject)).toEqual(["for sara"]);
   expect((await api<{ senders: { email: string }[] }>(sara, "GET", "/api/screener")).body.senders.map((s) => s.email)).toEqual(["bob@example.net"]);
-  expect((await api(sara, "GET", "/api/counts")).body).toEqual({ screener: 1, inbox: 0, inbox_unread: 0 });
+  expect((await api(sara, "GET", "/api/counts")).body).toEqual({ screener: 1, inbox: 0, inbox_unread: 0, drafts: 0 });
   expect((await api<{ identities: { email: string }[] }>(sara, "GET", "/api/identities")).body.identities.map((i) => i.email)).toEqual([SARA]);
 
   // Screening is per user: Sara approving Ann changes nothing for the owner.

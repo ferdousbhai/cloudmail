@@ -32,7 +32,7 @@ pub fn show(ui: &Rc<Ui>) {
     note.set_xalign(0.0);
     omui::i18n::bind_label(
         &note,
-        "Keeps recent conversations and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.",
+        "Keeps recent threads and headers in a private local database for instant startup, reading, and ~ search. Turning off deletes it.",
     );
     root.append(&note);
 

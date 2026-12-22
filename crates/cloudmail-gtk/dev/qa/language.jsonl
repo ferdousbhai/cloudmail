@@ -3,11 +3,11 @@
 # build's alone, registered as it starts). What is bound (labels, tooltips, placeholders) and what was built from text and kept (the counts under the
 # list's title) are written again, and the shortcuts overlay opens in the new language.
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","visible":true}
-{"do":"wait","role":"label","name":"5 conversations · 2 unread","visible":true}
+{"do":"wait","role":"label","name":"5 threads · 2 unread","visible":true}
 {"do":"wait","role":"label","name":"Nothing selected","visible":true}
 {"do":"language","code":"da"}
 {"do":"wait","role":"label","name":"Intet valgt","visible":true}
-{"do":"wait","role":"label","name":"5 samtaler · 2 ulæste","visible":true}
+{"do":"wait","role":"label","name":"5 tråde · 2 ulæste","visible":true}
 {"do":"wait","role":"label","name":"Skriv","visible":true}
 {"do":"wait","role":"button","name":"Ny besked (c)","visible":true}
 {"do":"wait","role":"search-box","name":"Søg i post · ~ betydning","visible":true}
@@ -22,9 +22,9 @@
 # (their dates are in the language's forms) and the selection stays.
 {"do":"key","keys":"j"}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","selected":true}
-{"do":"wait","role":"label","name":"5 samtaler · 1 ulæste","visible":true}
+{"do":"wait","role":"label","name":"5 tråde · 1 ulæste","visible":true}
 {"do":"language","code":"ar"}
-{"do":"wait","role":"label","name":"5 conversations · 1 unread","visible":true}
+{"do":"wait","role":"label","name":"5 threads · 1 unread","visible":true}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","selected":true}
 
 # Arabic reads right to left; with no catalog of its own the words are English. A shot shows the mirrored window.

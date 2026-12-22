@@ -66,7 +66,7 @@ Encoding: JSON in/out, Unix ms timestamps, errors `{ "error": "message" }` with 
 |---|---|---|---|
 | GET | `/health` | (no auth) | `{ "ok": true }` |
 | GET | `/api/boot` | `folder=inbox`, `limit=50`, `unread=1` | Single-RTT desktop/bar boot: `{ "user", "identities", "default_identity", "counts", "labels", "screener", "threads" }` (`Cache-Control: private, no-store`) |
-| GET | `/api/counts` | | `{ "screener", "inbox", "inbox_unread" }` (`screener` = pending sender count) |
+| GET | `/api/counts` | | `{ "screener", "inbox", "inbox_unread", "drafts" }` (`screener` = pending sender count) |
 | GET | `/api/threads` | `folder=inbox\|archive\|screener\|sent\|blocked\|all`, `limit=50`, `before`, `since`, `unread=1`, `q`, refinements: `from`, `to`, `subject`, `exact`, `any`, `none`, `date_since`, `date_before` (exclusive ms), `in=inbox\|archive\|sent`, `attachment=any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files`, `starred=1`, `label=<name\|id>` | `{ "threads": [ThreadSummary], "refinements"?: [...] }` newest first. `all` excludes `blocked`. For `sent`, timestamps use `last_sent_at`. `q` searches all non-blocked folders (ignores `folder`). Invalid refinement -> `400`; older workers omit `refinements` (CLI reports `worker_outdated`). |
 | GET | `/api/threads/:id` | `?state=1` (optional) | `{ "thread", "messages", "drafts", "reply_notes", "state"? }` oldest first (`drafts` are waiting drafts answering a message in the thread); does not mark read |
 | POST | `/api/threads/:id/move` | `{ "folder": "inbox"\|"archive" }` | `{ "ok": true }`; `409` if thread is in `screener` or `blocked` |

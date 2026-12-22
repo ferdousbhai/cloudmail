@@ -91,11 +91,17 @@ pub fn status(ctx: &Ctx) -> CliResult {
         Ok::<_, cloudmail_api::Error>((counts, mailboxes, settings, me))
     })?;
     let summary = format!(
-        "{} unread of {} in the Inbox, {} in the Screener",
-        counts.inbox_unread, counts.inbox, counts.screener
+        "{} unread of {} in the Inbox, {} in the Screener{}",
+        counts.inbox_unread,
+        counts.inbox,
+        counts.screener,
+        counts
+            .drafts
+            .map(|n| format!(", {}", crate::mail::plural(n as usize, "draft")))
+            .unwrap_or_default(),
     );
     let human = format!(
-        "Worker:      {} (ok){}\nConfig:      {}\nInbox:       {}, {} unread\nScreener:    {} waiting\nMailboxes:   {}\nForwarding:  {}",
+        "Worker:      {} (ok){}\nConfig:      {}\nInbox:       {}, {} unread\nScreener:    {} waiting{}\nMailboxes:   {}\nForwarding:  {}",
         client.base_url(),
         me.as_ref()
             .map(|m| format!("\nSigned in:   {} ({})", m.name, m.role))
@@ -104,6 +110,7 @@ pub fn status(ctx: &Ctx) -> CliResult {
         crate::mail::plural(counts.inbox as usize, "thread"),
         counts.inbox_unread,
         crate::mail::plural(counts.screener as usize, "sender"),
+        counts.drafts.map(|n| format!("\nDrafts:      {n}")).unwrap_or_default(),
         mailboxes.len(),
         if settings.forward_to.is_empty() {
             "off".to_string()
@@ -114,6 +121,9 @@ pub fn status(ctx: &Ctx) -> CliResult {
     let mut crumbs = vec![crumb("inbox", "cloudmail inbox", "List the Inbox")];
     if counts.screener > 0 {
         crumbs.insert(0, crumb("screener", "cloudmail screener", "Decide on waiting senders"));
+    }
+    if counts.drafts.is_some_and(|n| n > 0) {
+        crumbs.push(crumb("drafts", "cloudmail draft list", "List waiting drafts"));
     }
     let data = json!({
         "api_url": client.base_url(),

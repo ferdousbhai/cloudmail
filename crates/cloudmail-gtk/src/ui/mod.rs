@@ -388,6 +388,7 @@ pub struct Ui {
     badges: Vec<gtk::Label>,
     /// The worker's counts as last heard, for the badges and the window's title to be written again from.
     counts: RefCell<crate::api::Counts>,
+    counts_gen: Cell<u64>,
     wide_only: Vec<gtk::Widget>,
     root: gtk::Box,
     sidebar: gtk::Box,
@@ -671,7 +672,7 @@ impl Ui {
             omui::i18n::bind(&name, move |name| name.set_label(&view.title()));
             row_box.append(&name);
             wide_only.push(name.upcast());
-            // The Screener's count asks for a decision; the others only say how much is unread.
+            // The Screener's count asks for a decision; the others show quiet counts (unread in Inbox, waiting in Drafts).
             let badge = if i == 0 {
                 omui::badge("", "")
             } else {
@@ -875,7 +876,7 @@ impl Ui {
         let delete_btn = tip_button(name::DELETE, "Delete (#)");
         // What is used less is in a menu at the end, so the bar fits the reader at its narrowest.
         let more = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let forward_all_btn = menu_item("Forward the whole conversation (F)");
+        let forward_all_btn = menu_item("Forward the whole thread (F)");
         let unread_btn = menu_item("Mark unread (u)");
         let images_btn = menu_item("Load remote images (L)");
         for b in [&forward_all_btn, &unread_btn, &images_btn] {
@@ -1010,6 +1011,7 @@ impl Ui {
             nav,
             badges,
             counts: RefCell::new(Default::default()),
+            counts_gen: Cell::new(0),
             wide_only,
             root,
             sidebar,
@@ -1468,11 +1470,10 @@ impl Ui {
         if let Some(handle) = self.cache_handle()
             && let Ok(mut cache) = handle.lock()
         {
-            cache.save_counts(&boot.counts);
             cache.save_labels(&boot.labels);
             cache.save_screener(&boot.screener);
         }
-        self.show_counts(&boot.counts, false);
+        self.apply_counts(boot.counts);
         self.show_labels(boot.labels);
 
         self.set_trouble(Trouble::NewMail, None);
@@ -2123,9 +2124,9 @@ impl Ui {
         self.list_loading.set(false);
         self.set_title(None, || tr("Semantic search"));
         if using_cache {
-            self.subtitle.set(|| tr("Searching cached conversations…"));
+            self.subtitle.set(|| tr("Searching cached threads…"));
         } else {
-            self.subtitle.set(|| tr("Searching locally loaded conversations…"));
+            self.subtitle.set(|| tr("Searching locally loaded threads…"));
         }
         let ui = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -2556,8 +2557,8 @@ impl Ui {
             View::Screener => || tr("The Screener is empty.\n\nNew senders show up here first."),
             View::Inbox => || tr("Inbox zero.\n\nNothing needs you right now.\nPress c or Compose to write."),
             View::Search => || tr("No matches."),
-            View::Starred => || tr("Nothing starred.\n\nPress s to star the conversation you are reading."),
-            View::Label => || tr("Nothing has this label.\n\nPress l to label the conversation you are reading."),
+            View::Starred => || tr("Nothing starred.\n\nPress s to star the thread you are reading."),
+            View::Label => || tr("Nothing has this label.\n\nPress l to label the thread you are reading."),
             View::Drafts => || {
                 tr(
                     "No drafts.\n\nA message you save instead of sending waits here.\nEnter opens one to change or send it.",
@@ -2986,7 +2987,7 @@ impl Ui {
                                 ui.cache_remove(&id);
                             }
                             let msg = e.to_string();
-                            ui.shell.toast(&omui::tr!("Couldn't open conversation: {}", msg));
+                            ui.shell.toast(&omui::tr!("Couldn't open thread: {}", msg));
                         }
                     }
                 }
@@ -3079,9 +3080,10 @@ impl Ui {
         );
     }
 
-    /// A draft was saved, sent or deleted: Drafts lists it, another list marks the conversations it answers,
-    /// and an open conversation reloads its inline draft cards.
+    /// A draft was saved, sent or deleted: Drafts lists it, another list marks the threads it answers,
+    /// an open thread reloads its inline draft cards, and the sidebar counts refresh.
     pub fn drafts_changed(self: &Rc<Self>) {
+        self.refresh_counts();
         self.thread_cache
             .borrow_mut()
             .retain(|cached| !cached.thread.has_draft && cached.drafts.is_empty());
@@ -3415,7 +3417,7 @@ impl Ui {
         // In English: `confirm` translates it, now and after a switch of language while it is open.
         omui::confirm(
             &self.window,
-            "Delete this conversation?",
+            "Delete this thread?",
             "It's deleted for good, with its attachments.",
             "Delete",
             omui::Appearance::Destructive,
@@ -3497,7 +3499,7 @@ impl Ui {
                 self,
                 move |result| {
                     if let Err(e) = result {
-                        ui.shell.toast(&omui::tr!("Couldn't delete conversation: {}", e));
+                        ui.shell.toast(&omui::tr!("Couldn't delete thread: {}", e));
                         ui.load_list(true);
                     }
                     ui.refresh_counts();
@@ -3659,7 +3661,7 @@ impl Ui {
                     moved.answered.set(Some(result.is_ok()));
                     match result {
                         Err(e) => {
-                            ui.shell.toast(&omui::tr!("Couldn't move conversation: {}", e));
+                            ui.shell.toast(&omui::tr!("Couldn't move thread: {}", e));
                             ui.load_list(true);
                         }
                         // Undo was pressed while this was on its way.
@@ -3899,14 +3901,10 @@ impl Ui {
     }
 
     pub fn after_send(self: &Rc<Self>, thread_id: Option<&str>) {
-        self.refresh_counts();
         if let Some(thread_id) = thread_id {
             self.cache_remove(thread_id);
-            if self.current.borrow().as_ref().is_some_and(|d| d.thread.id == thread_id) {
-                self.open_thread(thread_id, true);
-            }
         }
-        // The list on show again: Sent and the Inbox have the message, and a sent draft marks nothing any more.
+        // The list, counts and open thread refresh: Sent and the Inbox have the message, and a sent draft is gone.
         self.drafts_changed();
     }
 
@@ -3948,12 +3946,7 @@ impl Ui {
                 move |result: Result<crate::api::Counts, crate::api::Error>| match result {
                     Ok(c) => {
                         ui.set_trouble(Trouble::Counts, None);
-                        if let Some(handle) = ui.cache_handle()
-                            && let Ok(mut cache) = handle.lock()
-                        {
-                            cache.save_counts(&c);
-                        }
-                        ui.show_counts(&c, false);
+                        ui.apply_counts(c);
                     }
                     // The badges keep their last numbers, which may no longer be right.
                     Err(e) => {
@@ -3969,19 +3962,68 @@ impl Ui {
         );
     }
 
+    /// Saves and renders fresh counts from the worker, falling back to `/api/views` only on older workers
+    /// that omit `drafts` from `/api/counts` and `/api/boot`.
+    fn apply_counts(self: &Rc<Self>, mut c: crate::api::Counts) {
+        let generation = self.counts_gen.get().wrapping_add(1);
+        self.counts_gen.set(generation);
+        let need_fallback = c.drafts.is_none();
+        let probe_client = need_fallback
+            .then(|| self.client())
+            .flatten()
+            .filter(|client| !client.views_unsupported());
+        if probe_client.is_some() {
+            // Keep the cached draft count while `/api/views` resolves so the badge doesn't flicker.
+            c.drafts = self.counts.borrow().drafts;
+        }
+        if let Some(handle) = self.cache_handle()
+            && let Ok(mut cache) = handle.lock()
+        {
+            cache.save_counts(&c);
+        }
+        self.show_counts(&c, false);
+        if let Some(client) = probe_client {
+            util::run(
+                move || Ok::<Option<i64>, String>(client.draft_count()),
+                clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move |result| {
+                        if ui.counts_gen.get() != generation {
+                            return;
+                        }
+                        if let Ok(drafts) = result {
+                            let mut next = ui.counts.borrow().clone();
+                            next.drafts = drafts;
+                            if let Some(handle) = ui.cache_handle()
+                                && let Ok(mut cache) = handle.lock()
+                            {
+                                cache.save_counts(&next);
+                            }
+                            ui.show_counts(&next, false);
+                        }
+                    }
+                ),
+            );
+        }
+    }
+
     /// The badges and title, from the worker's counts.
     fn show_counts(&self, c: &crate::api::Counts, force: bool) {
         if !force && *self.counts.borrow() == *c {
             return;
         }
         *self.counts.borrow_mut() = c.clone();
-        let set = |i: usize, n: i64| {
-            self.badges[i].set_label(&omui::i18n::format_int(n));
-            self.badges[i].set_visible(n > 0);
+        let set = |view: View, n: i64| {
+            if let Some(i) = self.nav_views.iter().position(|&v| v == view) {
+                self.badges[i].set_label(&omui::i18n::format_int(n));
+                self.badges[i].set_visible(n > 0);
+            }
         };
         let unread = c.inbox_unread;
-        set(0, c.screener);
-        set(1, unread);
+        set(View::Screener, c.screener);
+        set(View::Inbox, unread);
+        set(View::Drafts, c.drafts.unwrap_or(0));
         let title = if unread > 0 {
             format!("Cloudmail ({})", omui::i18n::format_int(unread))
         } else {
@@ -4562,18 +4604,10 @@ fn subtitle_text(view: View, senders: usize, query: &str, count: usize, unread: 
         View::Drafts if more => omui::trn!("{n}+ drafts", count),
         View::Drafts => omui::trn!("{n} drafts", count),
         _ => match (more, unread) {
-            (false, 0) => omui::trn!("{n} conversations", count),
-            (true, 0) => omui::trn!("{n}+ conversations", count),
-            (false, unread) => omui::trn!(
-                "{n} conversations · {} unread",
-                count,
-                omui::i18n::format_int(unread as i64)
-            ),
-            (true, unread) => omui::trn!(
-                "{n}+ conversations · {} unread",
-                count,
-                omui::i18n::format_int(unread as i64)
-            ),
+            (false, 0) => omui::trn!("{n} threads", count),
+            (true, 0) => omui::trn!("{n}+ threads", count),
+            (false, unread) => omui::trn!("{n} threads · {} unread", count, omui::i18n::format_int(unread as i64)),
+            (true, unread) => omui::trn!("{n}+ threads · {} unread", count, omui::i18n::format_int(unread as i64)),
         },
     }
 }
@@ -4633,10 +4667,10 @@ mod tests {
     fn the_subtitle_counts_in_whole_sentences() {
         crate::test_catalogs();
         assert_eq!(subtitle_text(View::Inbox, 0, "", 0, 0, false), "");
-        assert_eq!(subtitle_text(View::Inbox, 0, "", 1, 0, false), "1 conversation");
+        assert_eq!(subtitle_text(View::Inbox, 0, "", 1, 0, false), "1 thread");
         assert_eq!(
             subtitle_text(View::Inbox, 0, "", 1200, 3, true),
-            "1,200+ conversations · 3 unread"
+            "1,200+ threads · 3 unread"
         );
         assert_eq!(subtitle_text(View::Drafts, 0, "", 1, 0, false), "1 draft");
         assert_eq!(subtitle_text(View::Drafts, 0, "", 50, 0, true), "50+ drafts");

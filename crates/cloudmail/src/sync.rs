@@ -1161,7 +1161,7 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
     if let Some(err) = &remove_error {
         summary.push_str(&format!(" (could not remove {}: {err})", draft_path.display()));
     }
-    let mut out = sent_response(&resp, summary, "See the conversation")?
+    let mut out = sent_response(&resp, summary, "See the thread")?
         .meta("file", &draft_path)
         .meta("removed", removed);
     if let Some(err) = remove_error {

@@ -1238,7 +1238,7 @@ async function openThread(id, { force = false } = {}) {
       } catch (e) {
         if (e.status === 404) {
           evictThread(id, { persist: true });
-          if (seq === S.threadSeq) showPlaceholder("This conversation is gone.");
+          if (seq === S.threadSeq) showPlaceholder("This thread is gone.");
         } else if (seq === S.threadSeq && e.status !== 401) {
           toast(e.message, { bad: true });
         }
@@ -1255,7 +1255,7 @@ async function openThread(id, { force = false } = {}) {
     if (seq !== S.threadSeq) return;
     finishOpenThread(id, data, { markRead: true });
   } catch (e) {
-    if (seq === S.threadSeq) showPlaceholder(e.status === 404 ? "This conversation is gone." : e.message);
+    if (seq === S.threadSeq) showPlaceholder(e.status === 404 ? "This thread is gone." : e.message);
   }
 }
 

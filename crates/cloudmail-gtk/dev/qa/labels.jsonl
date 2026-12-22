@@ -31,14 +31,14 @@
 {"do":"wait","role":"list-item","name":"Boots","visible":true}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","visible":true}
 {"do":"wait","role":"list-item","name":"Autumn catalogue","visible":false}
-{"do":"wait","role":"label","name":"2 conversations · 1 unread"}
+{"do":"wait","role":"label","name":"2 threads · 1 unread"}
 {"do":"shot","path":"starred.png"}
 
 # A label's entry in the sidebar lists its conversations, wherever they are.
 {"do":"click","role":"list-item","name":"Receipts","in":{"role":"list","name":"Labels"}}
 {"do":"wait","role":"list-item","name":"Re: invoice 2291","visible":true}
 {"do":"wait","role":"list-item","name":"Boots","visible":false}
-{"do":"wait","role":"label","name":"1 conversation"}
+{"do":"wait","role":"label","name":"1 thread"}
 {"do":"shot","path":"label-view.png"}
 
 # So does a search with label: or is:starred in it.
@@ -142,9 +142,9 @@
 {"do":"key","keys":"j"}
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","selected":true}
 {"do":"click","role":"button","name":"More actions"}
-{"do":"wait","role":"button","name":"Forward the whole conversation (F)","visible":true}
+{"do":"wait","role":"button","name":"Forward the whole thread (F)","visible":true}
 {"do":"key","keys":"Escape"}
-{"do":"wait","role":"button","name":"Forward the whole conversation (F)","visible":false}
+{"do":"wait","role":"button","name":"Forward the whole thread (F)","visible":false}
 {"do":"key","keys":"<Shift>f"}
 {"do":"wait","role":"window","name":"Forward","visible":true}
 {"do":"wait","role":"text-box","name":"Subject","text":"Fwd: Trail map for Saturday"}
@@ -157,7 +157,7 @@
 {"do":"wait","role":"button","name":"Forward (f)","visible":true}
 {"do":"click","role":"button","name":"More actions"}
 {"do":"wait","role":"button","name":"Mark unread (u)","visible":true}
-{"do":"wait","role":"button","name":"Forward the whole conversation (F)","visible":false}
+{"do":"wait","role":"button","name":"Forward the whole thread (F)","visible":false}
 {"do":"shot","path":"more.png"}
 {"do":"key","keys":"Escape"}
 {"do":"quit"}

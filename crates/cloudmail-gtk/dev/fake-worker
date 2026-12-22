@@ -369,11 +369,14 @@ watchers_lock = threading.Lock()
 def current_counts():
     inbox = [t for t in THREADS if t["folder"] == "inbox"]
     screener = [t for t in THREADS if t["folder"] == "screener"]
-    return {
+    counts = {
         "screener": len(screener),
         "inbox": len(inbox),
         "inbox_unread": sum(1 for t in inbox if t["unread"]),
     }
+    if not old:
+        counts["drafts"] = len(DRAFTS)
+    return counts
 
 
 def ws_frame(opcode, payload):
@@ -492,6 +495,8 @@ def answer(path, query):
         return {"senders": SCREENER}
     if path == "/api/counts":
         return current_counts()
+    if path == "/api/views":
+        return None if old else {"counts": current_counts()}
     if path == "/api/identities":
         return {"identities": [ME, address("Robin Vale", "billing@example.org")], "default": ME}
     if path == "/api/users":

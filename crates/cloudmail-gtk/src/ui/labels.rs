@@ -286,7 +286,7 @@ fn show_manage(ui: &Rc<Ui>, labels: Vec<Label>) {
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let none = omui::label("", "dim-label");
-    omui::i18n::bind_label(&none, "No labels yet. Press l on a conversation to make one.");
+    omui::i18n::bind_label(&none, "No labels yet. Press l on a thread to make one.");
     none.set_xalign(0.0);
     none.set_visible(labels.is_empty());
     content.append(&none);
@@ -359,7 +359,7 @@ fn show_manage(ui: &Rc<Ui>, labels: Vec<Label>) {
                     move || {
                         (
                             omui::tr!("Delete the label {}?", name),
-                            tr("Its conversations stay where they are."),
+                            tr("Its threads stay where they are."),
                             tr("Delete"),
                         )
                     },

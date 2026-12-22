@@ -199,6 +199,7 @@ impl LocalCache {
                 "screener" => counts.screener = row.1,
                 "inbox" => counts.inbox = row.1,
                 "inbox_unread" => counts.inbox_unread = row.1,
+                "drafts" => counts.drafts = Some(row.1),
                 _ => {}
             }
         }
@@ -219,6 +220,17 @@ impl LocalCache {
                 "INSERT OR REPLACE INTO counts (key, value) VALUES (?1, ?2)",
                 params![k, v],
             );
+        }
+        match counts.drafts {
+            Some(n) => {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO counts (key, value) VALUES ('drafts', ?1)",
+                    params![n],
+                );
+            }
+            None => {
+                let _ = tx.execute("DELETE FROM counts WHERE key = 'drafts'", []);
+            }
         }
         let _ = tx.commit();
     }
@@ -753,6 +765,7 @@ mod tests {
                 screener: 2,
                 inbox: 5,
                 inbox_unread: 1,
+                drafts: Some(3),
             });
             cache.save_labels(&[Label {
                 id: "l1".into(),
@@ -786,7 +799,9 @@ mod tests {
 
         // Reopen on next app launch: instant metadata AND full thread bodies available without network.
         let mut reopened = LocalCache::open_at(&cache_dir, "https://one.workers.dev").unwrap();
-        assert_eq!(reopened.load_counts().unwrap().inbox_unread, 1);
+        let loaded_counts = reopened.load_counts().unwrap();
+        assert_eq!(loaded_counts.inbox_unread, 1);
+        assert_eq!(loaded_counts.drafts, Some(3));
         assert_eq!(reopened.load_labels().unwrap()[0].name, "Work");
         assert_eq!(reopened.load_view("inbox").unwrap().len(), 1);
         assert_eq!(reopened.load_view("archive").unwrap().len(), 2);

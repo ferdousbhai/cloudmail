@@ -634,7 +634,7 @@ fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> CliResult {
         req.subject,
         with_attachments(req.attachments.len())
     );
-    sent_response(&resp, summary, "See the conversation")
+    sent_response(&resp, summary, "See the thread")
 }
 
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> CliResult {

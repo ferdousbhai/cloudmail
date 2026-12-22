@@ -223,6 +223,9 @@ pub struct Counts {
     pub screener: i64,
     pub inbox: i64,
     pub inbox_unread: i64,
+    /// Waiting drafts; absent from workers deployed before `/api/counts` included them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

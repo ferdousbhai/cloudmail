@@ -351,7 +351,7 @@ fn send(ctx: &Ctx, id: &str) -> CliResult {
             err
         }
     })?;
-    sent_response(&resp, format!("Sent draft {id}"), "See the conversation")
+    sent_response(&resp, format!("Sent draft {id}"), "See the thread")
 }
 
 fn delete(ctx: &Ctx, ids: &[String], yes: bool) -> CliResult {

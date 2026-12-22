@@ -39,6 +39,7 @@
 {"do":"wait","role":"window","name":"Draft","visible":false}
 {"do":"wait","role":"list-item","name":"Lake photos, at last!","selected":true}
 {"do":"wait","role":"label","name":"121 drafts","visible":true}
+{"do":"wait","role":"label","name":"121","in":{"role":"list-item","name":"Drafts"},"visible":true}
 
 # R starts the list over from its first page.
 {"do":"key","keys":"R"}

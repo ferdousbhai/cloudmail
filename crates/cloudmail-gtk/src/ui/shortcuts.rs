@@ -17,7 +17,7 @@ pub fn sections() -> Vec<(String, Vec<(&'static str, String)>)> {
                 ("r", tr("Reply")),
                 ("a", tr("Reply all")),
                 ("f", tr("Forward")),
-                ("F", tr("Forward the whole conversation")),
+                ("F", tr("Forward the whole thread")),
                 ("s", tr("Star or unstar")),
                 ("l", tr("Labels: check, uncheck or make one")),
                 ("c", tr("Compose")),

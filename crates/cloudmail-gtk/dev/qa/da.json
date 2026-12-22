@@ -7,8 +7,8 @@
   "Search mail · ~ meaning": "Søg i post · ~ betydning",
   "Reading": "Læsning",
   "Next / previous": "Næste / forrige",
-  "{n} conversations": { "one": "{n} samtale", "other": "{n} samtaler" },
-  "{n}+ conversations": { "one": "{n}+ samtaler", "other": "{n}+ samtaler" },
-  "{n} conversations · {} unread": { "one": "{n} samtale · {} ulæst", "other": "{n} samtaler · {} ulæste" },
-  "{n}+ conversations · {} unread": { "one": "{n}+ samtaler · {} ulæste", "other": "{n}+ samtaler · {} ulæste" }
+  "{n} threads": { "one": "{n} tråd", "other": "{n} tråde" },
+  "{n}+ threads": { "one": "{n}+ tråde", "other": "{n}+ tråde" },
+  "{n} threads · {} unread": { "one": "{n} tråd · {} ulæst", "other": "{n} tråde · {} ulæste" },
+  "{n}+ threads · {} unread": { "one": "{n}+ tråde · {} ulæste", "other": "{n}+ tråde · {} ulæste" }
 }

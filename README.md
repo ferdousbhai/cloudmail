@@ -7,7 +7,7 @@ No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/
 <sub>Not affiliated with [maillab/cloud-mail](https://github.com/maillab/cloud-mail) or [CloudMailin](https://www.cloudmailin.com).</sub>
 
 <p align="center">
-  <img src="docs/images/cloudmail-inbox.webp" alt="Cloudmail in the Tokyo Night theme: the sidebar, an inbox of four conversations, and an open receipt" width="49%">
+  <img src="docs/images/cloudmail-inbox.webp" alt="Cloudmail in the Tokyo Night theme: the sidebar, an inbox of four threads, and an open receipt" width="49%">
   <img src="docs/images/cloudmail-screener.webp" alt="The Screener: two new senders, each with Yes and No" width="49%">
 </p>
 
@@ -150,7 +150,7 @@ Desktop keys (`?` or `F1` in the app; single keys are ignored while typing in se
 | `r` | Reply |
 | `a` | Reply all |
 | `f` | Forward |
-| `F` | Forward the whole conversation |
+| `F` | Forward the whole thread |
 | `s` | Star or unstar |
 | `l` | Labels: check, uncheck or make one |
 | `c` | Compose |
