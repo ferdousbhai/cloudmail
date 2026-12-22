@@ -53,9 +53,11 @@
 {"do":"wait","role":"list-item","name":"Trail map for Saturday","visible":true,"selected":false}
 {"do":"wait","role":"button","name":"Reply (r)","visible":false}
 
-# The Screener's link, and one that is none of Cloudmail's, which does nothing.
+# The Screener's and Drafts' links, and one that is none of Cloudmail's, which does nothing.
 {"do":"action","name":"app.open-link","parameter":"'cloudmail:screener'"}
 {"do":"wait","role":"list-item","name":"Brightline Offers","visible":true}
+{"do":"action","name":"app.open-link","parameter":"'cloudmail:drafts'"}
+{"do":"wait","role":"list-item","name":"Lake photos, at last","visible":true}
 {"do":"action","name":"app.open-link","parameter":"'cloudmail:inbox'"}
-{"do":"wait","role":"list-item","name":"Brightline Offers","visible":true}
+{"do":"wait","role":"list-item","name":"Lake photos, at last","visible":true}
 {"do":"quit"}

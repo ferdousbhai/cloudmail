@@ -313,6 +313,31 @@ pub fn thread(detail: &ThreadDetail, t: &omui::Tokens, radius: i32, remote_image
     page
 }
 
+/// Renders a standalone draft (initiated without a parent thread) in the reader pane.
+pub fn draft(d: &Draft, t: &omui::Tokens, radius: i32) -> String {
+    let mut body = String::with_capacity(d.text.len() + 512);
+    draft_into(d, &mut body);
+
+    let css = theme_css(t, radius);
+    let language = escape_html(&omui::i18n::language());
+    let direction = if omui::i18n::is_rtl() { "rtl" } else { "ltr" };
+
+    let mut page = String::with_capacity(css.len() + body.len() + 384);
+    let _ = write!(
+        page,
+        r#"<!doctype html><html lang="{language}" dir="{direction}"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'">
+<style>
+{css}
+</style></head><body><h1 class="subject"><bdi>"#
+    );
+    escape_html_into(&subject_or_placeholder(&d.subject), &mut page);
+    page.push_str("</bdi></h1>");
+    page.push_str(&body);
+    page.push_str("</body></html>");
+    page
+}
+
 /// Stands for the key in the note about remote images while the sentence is escaped.
 const KEY_MARK: &str = "\u{1}";
 
@@ -1064,6 +1089,33 @@ mod tests {
         assert!(page.contains(r#"<details class="quoted">"#), "{page}");
         assert!(page.contains(r#"href="cloudmail-attachment:da_1""#), "{page}");
         assert!(page.contains("Concept.jpg"), "{page}");
+    }
+
+    #[test]
+    fn renders_standalone_draft_preview() {
+        crate::test_catalogs();
+        let d = Draft {
+            id: "d_new".into(),
+            from: "me@example.org".into(),
+            to: vec![Address {
+                name: Some("Sam".into()),
+                email: "sam@example.com".into(),
+            }],
+            subject: "Intro".into(),
+            text: "Hi Sam, wanted to introduce myself.".into(),
+            updated_at: 1_795_000_000_000,
+            ..Default::default()
+        };
+        let page = draft(&d, &omui::Tokens::fallback(), 6);
+        assert!(page.contains("<h1 class=\"subject\"><bdi>Intro</bdi></h1>"), "{page}");
+        assert!(page.contains(r#"<section class="draft-card">"#), "{page}");
+        assert!(page.contains("to Sam"), "{page}");
+        assert!(page.contains("Hi Sam, wanted to introduce myself."), "{page}");
+        assert!(page.contains(r#"href="cloudmail-draft-edit:d_new">Edit</a>"#), "{page}");
+        assert!(
+            page.contains(r#"href="cloudmail-draft-delete:d_new">Discard</a>"#),
+            "{page}"
+        );
     }
 
     #[test]

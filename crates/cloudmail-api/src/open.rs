@@ -13,6 +13,8 @@ pub enum Target {
     Mailto(String),
     /// `cloudmail:screener`.
     Screener,
+    /// `cloudmail:drafts`.
+    Drafts,
     /// A thread, by its ID: `t_…`.
     Thread(String),
     /// A draft, by its ID: `d_…`.
@@ -26,7 +28,11 @@ impl Target {
             return Some(Target::Mailto(arg.to_string()));
         }
         if let Some(rest) = arg.strip_prefix("cloudmail:") {
-            return (rest == "screener").then_some(Target::Screener);
+            return match rest {
+                "screener" => Some(Target::Screener),
+                "drafts" => Some(Target::Drafts),
+                _ => None,
+            };
         }
         if own_id(arg, "t_") {
             return Some(Target::Thread(arg.to_string()));
@@ -39,6 +45,7 @@ impl Target {
         match self {
             Target::Mailto(link) => link.clone(),
             Target::Screener => "cloudmail:screener".into(),
+            Target::Drafts => "cloudmail:drafts".into(),
             Target::Thread(id) => format!("cloudmail:thread/{}", crate::text::percent_encode(id)),
             Target::Draft(id) => format!("cloudmail:draft/{}", crate::text::percent_encode(id)),
         }
@@ -61,17 +68,21 @@ fn printable(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     Screener,
+    Drafts,
     Thread(String),
     Draft(String),
 }
 
 impl Link {
-    /// Reads `cloudmail:screener`, `cloudmail:thread/<id>` and `cloudmail:draft/<id>`. GIO may hand a link on with
-    /// slashes after the colon (`cloudmail:///screener`), as it does a `mailto:`, and with the ID's escapes undone.
+    /// Reads `cloudmail:screener`, `cloudmail:drafts`, `cloudmail:thread/<id>` and `cloudmail:draft/<id>`. GIO may
+    /// hand a link on with slashes after the colon (`cloudmail:///screener`), as it does a `mailto:`, and with the
+    /// ID's escapes undone.
     pub fn parse(uri: &str) -> Option<Link> {
         let rest = uri.strip_prefix("cloudmail:")?.trim_start_matches('/');
-        if rest.trim_end_matches('/') == "screener" {
-            return Some(Link::Screener);
+        match rest.trim_end_matches('/') {
+            "screener" => return Some(Link::Screener),
+            "drafts" => return Some(Link::Drafts),
+            _ => {}
         }
         let (kind, id) = rest.split_once('/')?;
         let id = crate::text::percent_decode(id).ok()?;
@@ -103,6 +114,9 @@ mod tests {
         let link = "mailto:sam@example.com?subject=Lake%20photos";
         assert_eq!(Target::parse(link), Some(Target::Mailto(link.into())));
         assert_eq!(Target::parse("cloudmail:screener"), Some(Target::Screener));
+        assert_eq!(Target::parse("cloudmail:drafts"), Some(Target::Drafts));
+        assert_eq!(Link::parse("cloudmail:drafts"), Some(Link::Drafts));
+        assert_eq!(Link::parse("cloudmail:///drafts/"), Some(Link::Drafts));
     }
 
     #[test]

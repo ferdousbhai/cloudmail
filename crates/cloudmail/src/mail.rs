@@ -1216,18 +1216,20 @@ pub(crate) fn write_watch_line(line: &str) {
     }
 }
 
-/// Single-call snapshot for status bars: unread Inbox threads + pending Screener senders.
+/// Single-call snapshot for status bars: unread Inbox threads, pending Screener senders, and waiting drafts count.
 /// Uses `GET /api/boot` (1 HTTP round-trip) and falls back to parallel legacy endpoints on older workers.
 pub fn bar(ctx: &Ctx, a: &BarArgs) -> CliResult {
     let client = ctx.client()?;
     let limit = a.limit.max(1);
-    let (inbox, screener, screener_ok) = match client.boot_try("inbox", limit, true)? {
+    let (inbox, screener, screener_ok, drafts) = match client.boot_try("inbox", limit, true)? {
         Some(mut boot) => {
             boot.threads.retain(|t| t.unread);
-            (boot.threads, boot.screener, true)
+            let drafts = boot.counts.drafts.unwrap_or(0).max(0);
+            (boot.threads, boot.screener, true, drafts)
         }
         None => std::thread::scope(|s| -> CliResult<_> {
             let screener_handle = s.spawn(|| client.screener());
+            let counts_handle = s.spawn(|| client.counts());
             let mut inbox = client.list_threads(&ThreadQuery {
                 folder: "inbox".into(),
                 limit,
@@ -1239,23 +1241,47 @@ pub fn bar(ctx: &Ctx, a: &BarArgs) -> CliResult {
                 Ok(Ok(senders)) => (senders, true),
                 _ => (Vec::new(), false),
             };
-            Ok((inbox, screener, screener_ok))
+            let drafts = counts_handle
+                .join()
+                .ok()
+                .and_then(|r| r.ok())
+                .and_then(|c| c.drafts)
+                .unwrap_or(0)
+                .max(0);
+            Ok((inbox, screener, screener_ok, drafts))
         })?,
     };
-    let summary = match (inbox.len(), screener.len()) {
-        (0, 0) if screener_ok => "no unread mail".to_string(),
-        (u, 0) => format!("{} unread", plural(u, "thread")),
-        (0, w) => format!("{} waiting in the Screener", plural(w, "sender")),
-        (u, w) => format!("{} unread, {} waiting", plural(u, "thread"), plural(w, "sender")),
+    let mut parts = Vec::with_capacity(3);
+    if !inbox.is_empty() {
+        parts.push(format!("{} unread", plural(inbox.len(), "thread")));
+    }
+    if !screener.is_empty() {
+        parts.push(if parts.is_empty() {
+            format!("{} waiting in the Screener", plural(screener.len(), "sender"))
+        } else {
+            format!("{} waiting", plural(screener.len(), "sender"))
+        });
+    }
+    if drafts > 0 {
+        parts.push(plural(drafts as usize, "draft"));
+    }
+    let summary = if parts.is_empty() {
+        "no unread mail".to_string()
+    } else {
+        parts.join(", ")
     };
     let mut crumbs = vec![crumb("inbox", "cloudmail inbox --unread", "List unread Inbox threads")];
     if !screener.is_empty() {
         crumbs.insert(0, crumb("screener", "cloudmail screener", "Decide on waiting senders"));
     }
+    if drafts > 0 {
+        crumbs.push(crumb("drafts", "cloudmail draft list", "List waiting drafts"));
+    }
     let data = json!({
         "inbox": inbox,
         "screener": screener,
         "screener_ok": screener_ok,
+        "drafts": drafts,
     });
     let mut resp = match ctx.mode {
         Mode::Json | Mode::Quiet => Response::new(data, &summary),

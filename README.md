@@ -135,7 +135,7 @@ cloudmail watch --folder all                  # real-time push over WebSocket (J
 - **Search refinements**: `--from`, `--to`, `--subject`, `--exact`, `--any`, `--none`, `--date` (`last_7_days`, `last_30_days`, `last_90_days`, `<year>`, or `--since`/`--before` ms), `--in inbox|archive|sent`, `--attachment` (`any`, `images`, `pdfs`, `calendar_invites`, `documents`, `spreadsheets`, `presentations`, `media`, `zip_files`), `--starred`, `--label <name>`.
 - **Push (`watch`)**: uses a per-user Hibernating Durable Object WebSocket (free tier, zero idle cost) with automatic reconnect and catch-up. Older workers fall back to `--interval` polling (default 30s).
 - **Drafts**: live on the Worker (`5` in the app; threads with pending reply drafts show *Draft* / `has_draft`). Open compose windows also keep a local crash-recovery copy (without attachments) until sent, saved, or discarded.
-- **Desktop links & locale**: register `mailto:` via `xdg-mime default cloudmail.desktop x-scheme-handler/mailto`. `cloudmail open <id>` accepts `t_…` (marks read), `d_…`, `mailto:`, and `cloudmail:screener` (refuses anything else). Follows Omarchy's language and RTL settings live.
+- **Desktop links & locale**: register `mailto:` via `xdg-mime default cloudmail.desktop x-scheme-handler/mailto`. `cloudmail open <id>` accepts `t_…` (marks read), `d_…`, `mailto:`, `cloudmail:screener`, and `cloudmail:drafts` (refuses anything else). Follows Omarchy's language and RTL settings live.
 
 Desktop keys (`?` or `F1` in the app; single keys are ignored while typing in search):
 

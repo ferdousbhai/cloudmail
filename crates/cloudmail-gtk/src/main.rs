@@ -57,6 +57,7 @@ fn main() -> glib::ExitCode {
         }
         match Link::parse(uri) {
             Some(Link::Screener) => ui.show_screener(),
+            Some(Link::Drafts) => ui.show_drafts(),
             Some(Link::Thread(id)) => ui.show_thread(&id),
             Some(Link::Draft(id)) => ui.show_draft(&id),
             None => {}

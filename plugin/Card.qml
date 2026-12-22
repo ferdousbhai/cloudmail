@@ -153,7 +153,7 @@ Column {
   }
 
   Flow {
-    visible: card.widget.stand === "ok" && card.widget.waiting > 0
+    visible: card.widget.stand === "ok" && (card.widget.waiting > 0 || card.widget.drafts > 0)
     width: parent.width
     spacing: Style.space(6)
 
@@ -163,6 +163,13 @@ Column {
       bordered: true
       foreground: card.ink
       onClicked: card.widget.openScreener()
+    }
+    Button {
+      visible: card.widget.stand === "ok" && card.widget.drafts > 0
+      text: card.words.t("card.drafts")
+      bordered: true
+      foreground: card.ink
+      onClicked: card.widget.openDrafts()
     }
   }
 }

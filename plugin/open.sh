@@ -3,10 +3,10 @@
 # when it lists no thread), and for "Open Screener". The app is one process: started again it shows the window it has, and a window that is open already is
 # brought forward first, since the compositor does not let a program take the focus by itself.
 #
-#   open.sh app|screener
+#   open.sh app|screener|drafts
 #
-# One of those two words and nothing else is read from the card: no sender, subject or id ever reaches a command.
-# `cloudmail:screener` asks the app for its Screener; a Cloudmail that does not know the link yet opens as it was instead.
+# One of those words and nothing else is read from the card: no sender, subject or id ever reaches a command.
+# `cloudmail:screener` and `cloudmail:drafts` ask the app for those boxes; a Cloudmail that does not know the link yet opens as it was instead.
 set -u
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -14,8 +14,9 @@ have() { command -v "$1" >/dev/null 2>&1; }
 case ${1:-} in
   app) link=() ;;
   screener) link=(cloudmail:screener) ;;
+  drafts) link=(cloudmail:drafts) ;;
   *)
-    echo "open.sh: app or screener, not '${1:-}'" >&2
+    echo "open.sh: app, screener or drafts, not '${1:-}'" >&2
     exit 2
     ;;
 esac

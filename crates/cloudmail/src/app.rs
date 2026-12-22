@@ -37,7 +37,7 @@ fn links(args: &[String]) -> Result<Vec<String>, CliError> {
             Target::parse(arg).map(|target| target.link()).ok_or_else(|| {
                 CliError::usage(format!("{arg} is not a thread, a draft or a mailto: link of Cloudmail's")).hint(
                     "cloudmail open <id>, with a thread's ID (`cloudmail inbox`) or a draft's (`cloudmail draft list`); \
-                     or a mailto: link, or cloudmail:screener",
+                     or a mailto: link, cloudmail:screener or cloudmail:drafts",
                 )
             })
         })
@@ -86,6 +86,7 @@ mod tests {
             links(&args(&[
                 "mailto:sam@example.com?subject=Lake%20photos",
                 "cloudmail:screener",
+                "cloudmail:drafts",
                 "t_4f0c2a9be1d3",
                 "d_4f0c2a9be1d3",
             ]))
@@ -93,6 +94,7 @@ mod tests {
             [
                 "mailto:sam@example.com?subject=Lake%20photos",
                 "cloudmail:screener",
+                "cloudmail:drafts",
                 "cloudmail:thread/t_4f0c2a9be1d3",
                 "cloudmail:draft/d_4f0c2a9be1d3",
             ]

@@ -614,6 +614,7 @@ function bootAppTab(opts: { idb: FakeIndexedDB; fetch: (url: string, init?: any)
   const assigned: string[] = [];
   const loc = {
     href: startUrl.href,
+    origin: startUrl.origin,
     pathname: startUrl.pathname,
     search: startUrl.search,
     protocol: startUrl.protocol,
@@ -988,6 +989,7 @@ test("the web client lists drafts a page at a time from their summaries, and ope
   const listed = () => tab.api.els.rows.querySelectorAll(".row").map((r: FakeElement) => r.querySelector(".subj")?.textContent.replace("Subject ", ""));
   const more = () => tab.api.els.rows.querySelector(".more");
   expect(listed()).toEqual(ids.slice(0, 50));
+  expect(tab.api.els.head.querySelector("p").textContent).toBe("130 drafts");
   const top = tab.api.els.rows.querySelector(".row");
   expect(top.querySelector(".snip").textContent).toBe("Start of d_129");
   expect(top.querySelector(".when").querySelector("svg")).toBeTruthy();
@@ -1094,6 +1096,13 @@ test("opening a thread renders waiting drafts inline like Gmail, and Edit/Discar
         return respond({ ok: true });
       }
       if (url === "/api/views/counts") return respond({ counts: { inbox_unread: 0, drafts: draft ? 1 : 0 }, labels: [] });
+      if (url.startsWith("/api/drafts?")) {
+        return respond({
+          drafts: draft
+            ? [{ ...draft, snippet: "Minimalist reply.", attachment_count: draft.attachments.length }]
+            : [],
+        });
+      }
       if (url.startsWith("/api/views/inbox")) return respond({ view: "inbox", threads: [summary()] });
       return respond({});
     },
@@ -1122,10 +1131,27 @@ test("opening a thread renders waiting drafts inline like Gmail, and Edit/Discar
   await flush();
   expect(pane.querySelector(".draft-card").querySelector(".plain").textContent).toContain("Minimalist reply.");
 
-  // Clicking Discard deletes the draft and removes the inline draft card + list Draft mark.
-  pane.querySelector(".draft-card").querySelector(".draft-discard").listeners.click[0]({});
+  // Switching to Drafts shows the count subtitle, marks reply drafts, and clicking one opens its parent thread too.
+  tab.api.S.open = null;
+  tab.api.go("drafts");
   await flush();
-  expect(pane.querySelector(".draft-card")).toBeNull();
+  expect(tab.api.els.head.querySelector("p").textContent).toBe("1 draft");
+  const draftRow = tab.api.els.rows.querySelector(".row");
+  expect(draftRow.querySelector(".tag").textContent).toBe("Reply");
+  draftRow.listeners.click[0]({});
+  await flush();
+  expect(tab.api.S.open?.thread.id).toBe("t_1");
+  expect(tab.api.C()?.id).toBe("d_reply");
+  tab.api.go("inbox");
+  await flush();
+  await tab.api.openThread("t_1");
+  await flush();
+
+  // Clicking Discard deletes the draft and removes the inline draft card + list Draft mark.
+  const reopened = tab.api.els.read.querySelector('.thread-pane[data-thread-id="t_1"]');
+  reopened.querySelector(".draft-card").querySelector(".draft-discard").listeners.click[0]({});
+  await flush();
+  expect(reopened.querySelector(".draft-card")).toBeNull();
   expect(tab.api.S.threads[0].has_draft).toBe(false);
   expect(fetches).toContain("DELETE /api/drafts/d_reply");
 });

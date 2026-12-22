@@ -6,6 +6,7 @@
   "summary.none": "No unread mail",
   "summary.unread": { "one": "%1 unread", "other": "%1 unread" },
   "summary.waiting": { "one": "%1 sender waiting", "other": "%1 senders waiting" },
+  "summary.drafts": { "one": "%1 draft", "other": "%1 drafts" },
   "summary.both": "%1, %2",
   "trouble.signin": "Sign in again in Cloudmail",
   "trouble.offline": "Couldn't reach your mail",
@@ -19,5 +20,6 @@
   "card.setup": "Open Cloudmail to set it up.",
   "card.open": "Open Cloudmail",
   "card.install": "Install Cloudmail…",
-  "card.screener": "Open Screener"
+  "card.screener": "Open Screener",
+  "card.drafts": "Open Drafts"
 }

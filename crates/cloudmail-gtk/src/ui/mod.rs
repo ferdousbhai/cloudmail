@@ -47,6 +47,7 @@ thread_local! {
 
 enum PendingLaunch {
     Screener,
+    Drafts,
     Thread(String),
     Draft(String),
     Mailto(String),
@@ -80,6 +81,8 @@ struct Loaded {
     threads: Vec<ThreadSummary>,
     /// The senders waiting, for the Screener.
     senders: Vec<PendingSender>,
+    /// Draft summaries for `View::Drafts`, keeping `thread_id` so selecting a reply draft opens its thread context.
+    drafts: Vec<DraftSummary>,
     /// Where the next page of Drafts begins.
     drafts_cursor: Option<String>,
     /// How to update a worker from before drafts, asked for them.
@@ -100,6 +103,7 @@ fn drafts_page(client: &Client, cursor: Option<&str>, limit: u32) -> Result<Load
     let page = client.drafts(cursor, Some(limit))?;
     Ok(Loaded {
         threads: page.drafts.iter().map(DraftSummary::row).collect(),
+        drafts: page.drafts,
         drafts_cursor: page.next_cursor,
         ..Default::default()
     })
@@ -293,19 +297,27 @@ impl Seen {
     }
 }
 
-/// Everything `html::thread` depends on for the conversation on show; if none of it changed,
+/// Everything the reader WebView depends on for the thread or draft on show; if none of it changed,
 /// the WebView keeps its page and scroll position without reloading.
 #[derive(PartialEq)]
-struct RenderKey {
-    thread_id: String,
-    starred: bool,
-    labels: Vec<Label>,
-    message_ids: Vec<String>,
-    drafts: Vec<Saved>,
-    remote_images: bool,
-    tokens: omui::Tokens,
-    radius: i32,
-    language: String,
+enum RenderKey {
+    Thread {
+        thread_id: String,
+        starred: bool,
+        labels: Vec<Label>,
+        message_ids: Vec<String>,
+        drafts: Vec<Saved>,
+        remote_images: bool,
+        tokens: omui::Tokens,
+        radius: i32,
+        language: String,
+    },
+    Draft {
+        draft: Saved,
+        tokens: omui::Tokens,
+        radius: i32,
+        language: String,
+    },
 }
 
 pub struct Ui {
@@ -352,10 +364,16 @@ pub struct Ui {
     threads: RefCell<Vec<ThreadSummary>>,
     senders: RefCell<Vec<PendingSender>>,
     screener_threads: RefCell<Vec<ThreadSummary>>,
+    /// Draft summaries keyed by draft ID while viewing `View::Drafts`, so reply drafts know their `thread_id`.
+    drafts_meta: RefCell<HashMap<String, DraftSummary>>,
     current: RefCell<Option<ThreadDetail>>,
-    /// Recently opened conversations (newest at the back), reused when the list summary's `last_at` and
+    /// Standalone draft currently previewed in the reader pane (for `View::Drafts` when `thread_id` is None).
+    draft_preview: RefCell<Option<Saved>>,
+    /// Recently opened threads (newest at the back), reused when the list summary's `last_at` and
     /// `message_count` still match.
     thread_cache: RefCell<VecDeque<ThreadDetail>>,
+    /// Recently previewed standalone drafts (newest at the back) for instant `j`/`k` browsing in Drafts.
+    draft_cache: RefCell<VecDeque<Saved>>,
     last_render: RefCell<Option<RenderKey>>,
     last_open_at: Cell<Option<Instant>>,
     open_timer: RefCell<Option<glib::SourceId>>,
@@ -417,6 +435,8 @@ pub struct Ui {
     reader: gtk::Box,
     reader_stack: gtk::Stack,
     reader_subject: gtk::Label,
+    thread_bar_btns: Vec<gtk::Widget>,
+    edit_draft_btn: gtk::Button,
     archive_btn: gtk::Button,
     inbox_btn: gtk::Button,
     star_btn: gtk::Button,
@@ -865,6 +885,8 @@ impl Ui {
         // An empty spacer that pushes the buttons to the end and carries the subject as its tooltip.
         let reader_subject = gtk::Label::builder().hexpand(true).build();
         bar.append(&reader_subject);
+        let edit_draft_btn = tip_button(name::EDIT, "Edit draft (Enter)");
+        edit_draft_btn.set_visible(false);
         let reply_btn = tip_button(name::REPLY, "Reply (r)");
         let reply_all_btn = tip_button(name::REPLY_ALL, "Reply all (a)");
         let forward_btn = tip_button(name::MAIL_FORWARD, "Forward (f)");
@@ -898,6 +920,7 @@ impl Ui {
             ));
         }
         for b in [
+            &edit_draft_btn,
             &reply_btn,
             &reply_all_btn,
             &forward_btn,
@@ -911,6 +934,13 @@ impl Ui {
             bar.append(b);
         }
         bar.append(&more_btn);
+        let thread_bar_btns: Vec<gtk::Widget> = vec![
+            reply_btn.clone().upcast(),
+            reply_all_btn.clone().upcast(),
+            forward_btn.clone().upcast(),
+            labels_btn.clone().upcast(),
+            more_btn.clone().upcast(),
+        ];
         reader.append(&bar);
         // WebKitGTK (`webkit6::WebView`) is constructed lazily in `ensure_webview` on the first thread open,
         // avoiding WebKitWebProcess/WebKitNetworkProcess/EGL initialization during cold start and idle browsing.
@@ -989,8 +1019,11 @@ impl Ui {
             threads: RefCell::new(Vec::new()),
             senders: RefCell::new(Vec::new()),
             screener_threads: RefCell::new(Vec::new()),
+            drafts_meta: RefCell::new(HashMap::new()),
             current: RefCell::new(None),
+            draft_preview: RefCell::new(None),
             thread_cache: RefCell::new(VecDeque::with_capacity(THREAD_CACHE_CAP)),
+            draft_cache: RefCell::new(VecDeque::with_capacity(THREAD_CACHE_CAP)),
             last_render: RefCell::new(None),
             last_open_at: Cell::new(None),
             open_timer: RefCell::new(None),
@@ -1036,6 +1069,8 @@ impl Ui {
             reader,
             reader_stack,
             reader_subject,
+            thread_bar_btns,
+            edit_draft_btn,
             archive_btn,
             inbox_btn,
             star_btn,
@@ -1184,6 +1219,15 @@ impl Ui {
             #[weak]
             ui,
             move |_| compose::open(&ui, Draft::default())
+        ));
+        ui.edit_draft_btn.connect_clicked(clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if let Some(id) = ui.selected_draft.borrow().clone() {
+                    ui.open_draft_id(id);
+                }
+            }
         ));
         reply_btn.connect_clicked(clone!(
             #[weak]
@@ -1381,6 +1425,7 @@ impl Ui {
                 for launch in launches {
                     match launch {
                         PendingLaunch::Screener => self.show_screener(),
+                        PendingLaunch::Drafts => self.show_drafts(),
                         PendingLaunch::Thread(id) => self.show_thread(&id),
                         PendingLaunch::Draft(id) => self.show_draft(&id),
                         PendingLaunch::Mailto(uri) => self.open_mailto(&uri),
@@ -1504,7 +1549,10 @@ impl Ui {
                 self.backfill_cache(handle, &["archive", "sent"]);
             }
         }
-        // Drop any cached full conversation whose server metadata advanced or whose drafts may have changed.
+        // Drop any cached full thread or standalone draft whose server metadata advanced or whose drafts may have changed.
+        if startup_gen.is_none() {
+            self.draft_cache.borrow_mut().clear();
+        }
         self.thread_cache.borrow_mut().retain(|cached| {
             threads.iter().find(|t| t.id == cached.thread.id).is_none_or(|fresh| {
                 fresh.last_at == cached.thread.last_at
@@ -1558,6 +1606,10 @@ impl Ui {
         if let Some(id) = refresh_open {
             self.cache_remove(&id);
             self.open_thread(&id, true);
+        } else if startup_gen.is_none()
+            && let Some(id) = self.draft_preview.borrow().as_ref().map(|d| d.id.clone())
+        {
+            self.preview_draft(&id, true);
         }
     }
 
@@ -1751,6 +1803,15 @@ impl Ui {
             self.set_view(View::Screener);
         } else if self.keyring_pending.get() {
             self.pending_launches.borrow_mut().push(PendingLaunch::Screener);
+        }
+    }
+
+    /// Shows Drafts, as a click on it in the sidebar does: for `cloudmail open cloudmail:drafts`.
+    pub fn show_drafts(self: &Rc<Self>) {
+        if self.has_client() {
+            self.set_view(View::Drafts);
+        } else if self.keyring_pending.get() {
+            self.pending_launches.borrow_mut().push(PendingLaunch::Drafts);
         }
     }
 
@@ -2292,11 +2353,15 @@ impl Ui {
                         Ok(Loaded {
                             mut threads,
                             senders,
+                            drafts,
                             drafts_cursor,
                             outdated,
                         }) => {
                             ui.list_loading.set(false);
                             ui.oldest.set(threads.last().map(|t| t.last_at));
+                            if view == View::Drafts {
+                                *ui.drafts_meta.borrow_mut() = drafts.into_iter().map(|d| (d.id.clone(), d)).collect();
+                            }
                             if view == View::Screener {
                                 if let Some(handle) = ui.cache_handle()
                                     && let Ok(mut cache) = handle.lock()
@@ -2442,9 +2507,15 @@ impl Ui {
                     match result {
                         Ok(Loaded {
                             threads: more,
+                            drafts: more_drafts,
                             drafts_cursor,
                             ..
                         }) => {
+                            if view == View::Drafts {
+                                ui.drafts_meta
+                                    .borrow_mut()
+                                    .extend(more_drafts.into_iter().map(|d| (d.id.clone(), d)));
+                            }
                             ui.set_next_page(view, more.len(), drafts_cursor);
                             if let Some(last) = more.last() {
                                 ui.oldest.set(Some(last.last_at));
@@ -2530,15 +2601,13 @@ impl Ui {
     }
 
     fn keep_id(&self) -> Option<String> {
+        if self.view.get() == View::Drafts {
+            return self.selected_draft.borrow().clone();
+        }
         self.opening
             .borrow()
             .clone()
             .or_else(|| self.current.borrow().as_ref().map(|d| d.thread.id.clone()))
-            .or_else(|| {
-                (self.view.get() == View::Drafts)
-                    .then(|| self.selected_draft.borrow().clone())
-                    .flatten()
-            })
     }
 
     fn select_thread_pos(&self, target: u32, focus: bool) {
@@ -2592,6 +2661,13 @@ impl Ui {
             self.thread_selection.set_selected(target);
         }
         self.suppress.set(false);
+        if self.view.get() == View::Drafts
+            && target == gtk::INVALID_LIST_POSITION
+            && self.selected_draft.borrow().is_some()
+        {
+            self.selected_draft.take();
+            self.clear_reader();
+        }
         self.set_empty_message();
         self.update_subtitle();
         if had_focus {
@@ -2707,10 +2783,37 @@ impl Ui {
         self.open_gen.set(self.open_gen.get() + 1);
         *self.opening.borrow_mut() = None;
         *self.current.borrow_mut() = None;
+        *self.draft_preview.borrow_mut() = None;
         *self.last_render.borrow_mut() = None;
         if self.reader_stack.visible_child_name().as_deref() != Some("empty") {
             self.reader_stack.set_visible_child_name("empty");
         }
+    }
+
+    fn draft_cache_put(&self, draft: Saved) {
+        let mut cache = self.draft_cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|d| d.id == draft.id) {
+            cache.remove(pos);
+        }
+        if cache.len() >= THREAD_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(draft);
+    }
+
+    fn draft_cache_get(&self, id: &str) -> Option<Saved> {
+        let updated_at = self.drafts_meta.borrow().get(id).map(|d| d.updated_at);
+        let mut cache = self.draft_cache.borrow_mut();
+        let pos = cache.iter().position(|d| d.id == id)?;
+        if let Some(expected) = updated_at
+            && cache[pos].updated_at != expected
+        {
+            cache.remove(pos);
+            return None;
+        }
+        let draft = cache.remove(pos)?;
+        cache.push_back(draft.clone());
+        Some(draft)
     }
 
     fn cache_put(&self, detail: ThreadDetail) {
@@ -2768,10 +2871,20 @@ impl Ui {
     }
 
     fn open_index(self: &Rc<Self>, idx: usize) {
-        // A draft is opened to be written on (Enter or a click: `open_draft`), not read here.
+        // In Drafts, selecting a row previews it right in the reader pane (full parent thread + inline draft card
+        // for a reply, or the full draft card for a new message), while Enter or double-click opens Compose.
         if self.view.get() == View::Drafts {
-            self.clear_reader();
-            *self.selected_draft.borrow_mut() = self.threads.borrow().get(idx).map(|t| t.id.clone());
+            let Some(id) = self.threads.borrow().get(idx).map(|t| t.id.clone()) else {
+                self.selected_draft.take();
+                self.clear_reader();
+                return;
+            };
+            *self.selected_draft.borrow_mut() = Some(id.clone());
+            let thread_id = self.drafts_meta.borrow().get(&id).and_then(|d| d.thread_id.clone());
+            match thread_id {
+                Some(tid) => self.open_thread(&tid, false),
+                None => self.preview_draft(&id, false),
+            }
             return;
         }
         if self.view.get() == View::Screener {
@@ -2985,6 +3098,12 @@ impl Ui {
                                 ui.wipe_local_cache();
                             } else if e.kind == cloudmail_api::ErrorKind::NotFound {
                                 ui.cache_remove(&id);
+                                if ui.view.get() == View::Drafts
+                                    && let Some(draft_id) = ui.selected_draft.borrow().clone()
+                                {
+                                    ui.preview_draft(&draft_id, false);
+                                    return;
+                                }
                             }
                             let msg = e.to_string();
                             ui.shell.toast(&omui::tr!("Couldn't open thread: {}", msg));
@@ -3022,14 +3141,102 @@ impl Ui {
     fn present_thread(self: &Rc<Self>, detail: ThreadDetail) {
         let unread = detail.thread.unread;
         let id = detail.thread.id.clone();
-        let waiting = self.view.get() == View::Screener || detail.thread.folder == "screener";
+        let waiting = matches!(self.view.get(), View::Screener | View::Drafts) || detail.thread.folder == "screener";
+        *self.draft_preview.borrow_mut() = None;
         *self.current.borrow_mut() = Some(detail);
         self.render_current();
-        // A thread still waiting in the Screener stays unread until its sender is let in,
-        // whether it was opened from there or by its ID (`cloudmail open`).
+        // A thread waiting in the Screener or previewed from Drafts stays unread until read in its box.
         if unread && !waiting {
             self.set_unread(&id, false);
         }
+    }
+
+    /// Loads and renders a standalone draft in the reader pane so all drafts can be read with `j`/`k` without
+    /// popping open a compose window.
+    fn preview_draft(self: &Rc<Self>, id: &str, force: bool) {
+        if let Some(timer) = self.open_timer.take() {
+            timer.remove();
+        }
+        let generation = self.open_gen.get() + 1;
+        self.open_gen.set(generation);
+        if !force && self.draft_preview.borrow().as_ref().is_some_and(|d| d.id == id) {
+            *self.opening.borrow_mut() = None;
+            return;
+        }
+        if !force && let Some(draft) = self.draft_cache_get(id) {
+            *self.opening.borrow_mut() = None;
+            self.last_open_at.set(Some(Instant::now()));
+            *self.current.borrow_mut() = None;
+            *self.draft_preview.borrow_mut() = Some(draft);
+            self.render_current();
+            return;
+        }
+        let Some(client) = self.client() else { return };
+        *self.opening.borrow_mut() = Some(id.to_string());
+        let now = Instant::now();
+        let rapid = !force
+            && self
+                .last_open_at
+                .get()
+                .is_some_and(|prev| now.duration_since(prev) < OPEN_RAPID_WINDOW);
+        self.last_open_at.set(Some(now));
+        let id = id.to_string();
+        if rapid {
+            let timer = glib::timeout_add_local_once(
+                OPEN_COALESCE_DELAY,
+                clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move || {
+                        ui.open_timer.borrow_mut().take();
+                        if ui.open_gen.get() == generation {
+                            ui.fetch_draft_preview(client, id, generation, false);
+                        }
+                    }
+                ),
+            );
+            *self.open_timer.borrow_mut() = Some(timer);
+        } else {
+            self.fetch_draft_preview(client, id, generation, force);
+        }
+    }
+
+    fn fetch_draft_preview(self: &Rc<Self>, client: Client, id: String, generation: u64, force: bool) {
+        let fetch_id = id.clone();
+        util::run_api(
+            move || client.draft(&fetch_id),
+            clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |result: Result<Saved, crate::api::Error>| {
+                    if ui.open_gen.get() != generation || ui.view.get() != View::Drafts {
+                        return;
+                    }
+                    *ui.opening.borrow_mut() = None;
+                    match result {
+                        Ok(draft) => {
+                            if force {
+                                *ui.last_render.borrow_mut() = None;
+                            }
+                            ui.draft_cache_put(draft.clone());
+                            *ui.current.borrow_mut() = None;
+                            *ui.draft_preview.borrow_mut() = Some(draft);
+                            ui.render_current();
+                        }
+                        Err(e) => {
+                            if e.kind == cloudmail_api::ErrorKind::Unauthorized {
+                                ui.stop_push();
+                                ui.stop_polling();
+                                ui.wipe_local_cache();
+                            } else if e.kind == cloudmail_api::ErrorKind::NotFound {
+                                ui.draft_cache.borrow_mut().retain(|d| d.id != id);
+                            }
+                            ui.clear_reader();
+                        }
+                    }
+                }
+            ),
+        );
     }
 
     /// Opens the draft in row `idx` of Drafts in a compose window, where it is changed, sent or discarded; the
@@ -3081,16 +3288,20 @@ impl Ui {
     }
 
     /// A draft was saved, sent or deleted: Drafts lists it, another list marks the threads it answers,
-    /// an open thread reloads its inline draft cards, and the sidebar counts refresh.
+    /// an open thread or draft preview reloads, and the sidebar counts refresh.
     pub fn drafts_changed(self: &Rc<Self>) {
         self.refresh_counts();
+        self.draft_cache.borrow_mut().clear();
         self.thread_cache
             .borrow_mut()
             .retain(|cached| !cached.thread.has_draft && cached.drafts.is_empty());
         let open_id = self.current.borrow().as_ref().map(|d| d.thread.id.clone());
+        let open_draft = self.draft_preview.borrow().as_ref().map(|d| d.id.clone());
         if let Some(id) = open_id {
             self.cache_remove(&id);
             self.open_thread(&id, true);
+        } else if let Some(id) = open_draft {
+            self.preview_draft(&id, true);
         }
         if self.view.get() != View::Screener {
             self.load_list(true);
@@ -3150,12 +3361,35 @@ impl Ui {
             .borrow()
             .as_ref()
             .is_some_and(|d| d.drafts.iter().any(|dr| dr.id == id))
+            || self.draft_preview.borrow().as_ref().is_some_and(|d| d.id == id)
+    }
+
+    fn sync_draft_bar(&self, subject: &str) {
+        let subject = util::subject_or_placeholder(subject);
+        self.reader_subject.set_tooltip_text(Some(&subject));
+        for w in &self.thread_bar_btns {
+            w.set_visible(false);
+        }
+        self.archive_btn.set_visible(false);
+        self.inbox_btn.set_visible(false);
+        self.star_btn.set_visible(false);
+        self.unstar_btn.set_visible(false);
+        self.forward_all_btn.set_visible(false);
+        self.edit_draft_btn.set_visible(true);
     }
 
     fn sync_reader_bar(&self, detail: &ThreadDetail) {
+        if self.view.get() == View::Drafts {
+            self.sync_draft_bar(&detail.thread.subject);
+            return;
+        }
         let subject = util::subject_or_placeholder(&detail.thread.subject);
         // The full subject heads the message pane; the toolbar keeps only its buttons.
         self.reader_subject.set_tooltip_text(Some(&subject));
+        self.edit_draft_btn.set_visible(false);
+        for w in &self.thread_bar_btns {
+            w.set_visible(true);
+        }
         let folder = detail.thread.folder.as_str();
         self.archive_btn.set_visible(is_movable(folder) && folder != "archive");
         self.inbox_btn.set_visible(is_movable(folder) && folder != "inbox");
@@ -3164,49 +3398,64 @@ impl Ui {
         self.forward_all_btn.set_visible(detail.messages.len() > 1);
     }
 
-    fn render_current(self: &Rc<Self>) {
-        let current = self.current.borrow();
-        let Some(detail) = current.as_ref() else { return };
-        self.sync_reader_bar(detail);
-        // Consent covers the messages that were on screen when L was pressed; moving to another
-        // thread ends it, and a message that arrived since stays blocked until L is pressed again.
-        if self
-            .images_for
-            .borrow()
-            .as_ref()
-            .is_some_and(|(id, _)| *id != detail.thread.id)
-        {
-            *self.images_for.borrow_mut() = None;
-        }
-        let images = self
-            .images_for
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, allowed)| detail.messages.iter().all(|m| allowed.contains(&m.id)));
-        let toks = tokens();
-        let radius = omui::Theme::get().map_or(0, |theme| theme.radius());
-        let key = RenderKey {
-            thread_id: detail.thread.id.clone(),
-            starred: detail.thread.starred,
-            labels: detail.thread.labels.clone(),
-            message_ids: detail.messages.iter().map(|m| m.id.clone()).collect(),
-            drafts: detail.drafts.clone(),
-            remote_images: images,
-            tokens: toks,
-            radius,
-            language: omui::i18n::language(),
-        };
+    fn show_reader_html(self: &Rc<Self>, key: RenderKey, render: impl FnOnce() -> String) {
         if self.last_render.borrow().as_ref() == Some(&key)
             && self.reader_stack.visible_child_name().as_deref() == Some("thread")
         {
             return;
         }
-        let html = html::thread(detail, &key.tokens, radius, images);
+        let html = render();
         *self.last_render.borrow_mut() = Some(key);
         let webview = self.ensure_webview();
         webview.load_html(&html, Some("about:blank"));
         if self.reader_stack.visible_child_name().as_deref() != Some("thread") {
             self.reader_stack.set_visible_child_name("thread");
+        }
+    }
+
+    fn render_current(self: &Rc<Self>) {
+        let toks = tokens();
+        let radius = omui::Theme::get().map_or(0, |theme| theme.radius());
+        if let Some(detail) = self.current.borrow().as_ref() {
+            self.sync_reader_bar(detail);
+            // Consent covers the messages that were on screen when L was pressed; moving to another
+            // thread ends it, and a message that arrived since stays blocked until L is pressed again.
+            if self
+                .images_for
+                .borrow()
+                .as_ref()
+                .is_some_and(|(id, _)| *id != detail.thread.id)
+            {
+                *self.images_for.borrow_mut() = None;
+            }
+            let images = self
+                .images_for
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, allowed)| detail.messages.iter().all(|m| allowed.contains(&m.id)));
+            let key = RenderKey::Thread {
+                thread_id: detail.thread.id.clone(),
+                starred: detail.thread.starred,
+                labels: detail.thread.labels.clone(),
+                message_ids: detail.messages.iter().map(|m| m.id.clone()).collect(),
+                drafts: detail.drafts.clone(),
+                remote_images: images,
+                tokens: toks.clone(),
+                radius,
+                language: omui::i18n::language(),
+            };
+            self.show_reader_html(key, || html::thread(detail, &toks, radius, images));
+            return;
+        }
+        if let Some(draft) = self.draft_preview.borrow().as_ref() {
+            self.sync_draft_bar(&draft.subject);
+            let key = RenderKey::Draft {
+                draft: draft.clone(),
+                tokens: toks.clone(),
+                radius,
+                language: omui::i18n::language(),
+            };
+            self.show_reader_html(key, || html::draft(draft, &toks, radius));
         }
     }
 
@@ -3267,14 +3516,27 @@ impl Ui {
         let Some(client) = self.client() else { return };
         // Only this thread's own attachments: a link in a message body can't fetch and open
         // some other file by naming its id.
-        let Some(filename) = self.current.borrow().as_ref().and_then(|d| {
-            d.messages
-                .iter()
-                .flat_map(|m| &m.attachments)
-                .chain(d.drafts.iter().flat_map(|dr| &dr.attachments))
-                .find(|a| a.id == id && !a.inline)
-                .map(|a| a.filename.clone())
-        }) else {
+        let Some(filename) = self
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|d| {
+                d.messages
+                    .iter()
+                    .flat_map(|m| &m.attachments)
+                    .chain(d.drafts.iter().flat_map(|dr| &dr.attachments))
+                    .find(|a| a.id == id && !a.inline)
+                    .map(|a| a.filename.clone())
+            })
+            .or_else(|| {
+                self.draft_preview.borrow().as_ref().and_then(|d| {
+                    d.attachments
+                        .iter()
+                        .find(|a| a.id == id && !a.inline)
+                        .map(|a| a.filename.clone())
+                })
+            })
+        else {
             return;
         };
         let id = id.to_string();
@@ -3590,7 +3852,7 @@ impl Ui {
 
     fn move_current(self: &Rc<Self>, folder: &'static str) {
         let view = self.view.get();
-        if view == View::Screener {
+        if matches!(view, View::Screener | View::Drafts) {
             return;
         }
         let Some(client) = self.client() else { return };
@@ -3844,6 +4106,9 @@ impl Ui {
     }
 
     fn reply(self: &Rc<Self>, all: bool) {
+        if self.view.get() == View::Drafts {
+            return;
+        }
         let draft = {
             let current = self.current.borrow();
             let Some(detail) = current.as_ref() else { return };
@@ -3890,7 +4155,11 @@ impl Ui {
             Draft {
                 to: to.join(", "),
                 cc: cc.join(", "),
-                subject: util::reply_subject(&msg.subject),
+                subject: util::reply_subject(if msg.subject.trim().is_empty() {
+                    &detail.thread.subject
+                } else {
+                    &msg.subject
+                }),
                 body: util::quote(&text, &msg.from.display(), msg.date),
                 reply_to_message_id: Some(msg.id.clone()),
                 from,
@@ -4353,6 +4622,9 @@ impl Ui {
     /// Forwards the open conversation's latest message, or with `all` every message of it, as a new draft in a
     /// compose window: the worker quotes them the way Gmail does and puts their files on it.
     fn forward(self: &Rc<Self>, all: bool) {
+        if self.view.get() == View::Drafts {
+            return;
+        }
         let Some(client) = self.client() else { return };
         let req = {
             let current = self.current.borrow();

@@ -46,6 +46,8 @@ BarWidget {
   property int unread: 0
   // Senders waiting in the Screener.
   property int waiting: 0
+  // Drafts waiting in Drafts (including AI-drafted replies and new messages).
+  property int drafts: 0
   // The Screener could not be read; the rest is shown.
   property bool partial: false
   property real checkedAt: 0
@@ -53,7 +55,7 @@ BarWidget {
   readonly property bool capped: unread >= asked
   readonly property int more: Math.max(0, unread - threads.length)
   // Something here wants a look, as far as the last good answer knows.
-  readonly property bool wanted: stand === "ok" && (unread > 0 || waiting > 0)
+  readonly property bool wanted: stand === "ok" && (unread > 0 || waiting > 0 || drafts > 0)
   readonly property bool quiet: stand !== "ok"
 
   // The widget's words, in the language picked in Omarchy and followed as it changes (i18n/en.json).
@@ -122,6 +124,7 @@ BarWidget {
     var inboxData = null
     var screenerOk = false
     var screenerCount = 0
+    var draftCount = 0
     if (Array.isArray(first.data)) {
       inboxData = first.data
       const screener = parts.length > 5 ? answer(parts[3], parts[4], parts[5]) : { ok: false }
@@ -131,6 +134,8 @@ BarWidget {
       inboxData = first.data.inbox
       screenerOk = first.data.screener_ok !== false && Array.isArray(first.data.screener)
       screenerCount = screenerOk ? first.data.screener.length : 0
+      const rawDrafts = Number(first.data.drafts)
+      draftCount = Number.isFinite(rawDrafts) && rawDrafts > 0 ? Math.floor(rawDrafts) : 0
     } else {
       trouble = "failed"
       stand = "trouble"
@@ -160,6 +165,7 @@ BarWidget {
     if (!sameThreads(threads, found)) threads = found
     unread = count
     waiting = screenerCount
+    drafts = draftCount
     partial = !screenerOk
     trouble = ""
     stand = "ok"
@@ -169,6 +175,7 @@ BarWidget {
     if (threads.length > 0) threads = []
     unread = 0
     waiting = 0
+    drafts = 0
     partial = false
     trouble = ""
   }
@@ -205,12 +212,14 @@ BarWidget {
     if (stand === "setup") return strings.t("summary.setup")
     if (stand === "checking") return strings.t("summary.checking")
     if (stand === "trouble") return strings.t("trouble." + trouble)
-    var mail = strings.tn("summary.unread", unread).arg(capped ? counted(asked - 1) + "+" : counted(unread))
-    var senders = strings.tn("summary.waiting", waiting).arg(counted(waiting))
-    if (unread > 0 && waiting > 0) return strings.t("summary.both").arg(mail).arg(senders)
-    if (unread > 0) return mail
-    if (waiting > 0) return senders
-    return strings.t("summary.none")
+    var parts = []
+    if (unread > 0) parts.push(strings.tn("summary.unread", unread).arg(capped ? counted(asked - 1) + "+" : counted(unread)))
+    if (waiting > 0) parts.push(strings.tn("summary.waiting", waiting).arg(counted(waiting)))
+    if (drafts > 0) parts.push(strings.tn("summary.drafts", drafts).arg(counted(drafts)))
+    if (parts.length === 0) return strings.t("summary.none")
+    var out = parts[0]
+    for (let i = 1; i < parts.length; i++) out = strings.t("summary.both").arg(out).arg(parts[i])
+    return out
   }
   readonly property string moreText: strings.t("card.more").arg(counted(more) + (capped ? "+" : ""))
 
@@ -224,6 +233,7 @@ BarWidget {
   }
   function openApp() { run("bash " + quoted(here + "/open.sh") + " app") }
   function openScreener() { run("bash " + quoted(here + "/open.sh") + " screener") }
+  function openDrafts() { run("bash " + quoted(here + "/open.sh") + " drafts") }
   // With no cloudmail, the page that says how to install it, in the browser. A fixed address: nothing from settings,
   // the environment or a command's output is part of what runs.
   readonly property string installPage: "https://github.com/ferdousbhai/cloudmail#install"

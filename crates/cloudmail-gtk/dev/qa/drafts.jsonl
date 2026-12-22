@@ -41,15 +41,19 @@
 {"do":"wait","role":"label","name":"2","in":{"role":"list-item","name":"Drafts"},"visible":true}
 
 # 5 is Drafts: the one just saved over the one that was written for you, each headed by whom it is to. j and k move
-# along them without opening anything.
+# along them and preview each draft right in the reader pane (with Edit draft and Delete in the toolbar).
 {"do":"key","keys":"5"}
 {"do":"wait","role":"list-item","name":"Saturday, then","visible":true}
 {"do":"wait","role":"list-item","name":"Lake photos, at last","visible":true}
 {"do":"wait","role":"label","name":"2 drafts","visible":true}
 {"do":"key","keys":"j"}
 {"do":"wait","role":"list-item","name":"Saturday, then","selected":true}
+{"do":"wait","role":"button","name":"Edit draft (Enter)","visible":true}
+{"do":"wait","role":"button","name":"Reply (r)","visible":false}
+{"do":"wait","name":"message-webview","visible":true}
 {"do":"key","keys":"j"}
 {"do":"wait","role":"list-item","name":"Lake photos, at last","selected":true}
+{"do":"wait","role":"button","name":"Edit draft (Enter)","visible":true}
 {"do":"shot","path":"drafts.png"}
 
 # The list read again (R here; the window coming back does it too) keeps that draft the selected one, so Enter
@@ -133,6 +137,40 @@
 {"do":"wait","dialog":null}
 {"do":"wait","role":"list-item","name":"(no subject)","visible":false}
 {"do":"wait","role":"label","name":"No drafts.\n\nA message you save instead of sending waits here.\nEnter opens one to change or send it.","visible":true}
+{"do":"wait","role":"label","name":"1","in":{"role":"list-item","name":"Drafts"},"visible":false}
+
+# A reply draft saved from Inbox previews with its parent thread in Drafts, and Edit draft opens it in Compose.
+{"do":"key","keys":"2"}
+{"do":"wait","role":"list-item","name":"Trail map for Saturday","visible":true}
+{"do":"key","keys":"j"}
+{"do":"wait","role":"list-item","name":"Trail map for Saturday","selected":true}
+{"do":"key","keys":"r"}
+{"do":"wait","role":"window","name":"Reply","visible":true}
+{"do":"type","text":"Sounds good, see you Saturday."}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":"Discard this draft?"}
+{"do":"click","role":"button","name":"Save draft"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"window","name":"Reply","visible":false}
+{"do":"wait","toasts":["Saved to Drafts"]}
+{"do":"wait","role":"label","name":"1","in":{"role":"list-item","name":"Drafts"},"visible":true}
+{"do":"key","keys":"5"}
+{"do":"wait","role":"list-item","name":"Re: Trail map for Saturday","visible":true}
+{"do":"key","keys":"j"}
+{"do":"wait","role":"list-item","name":"Re: Trail map for Saturday","selected":true}
+{"do":"wait","role":"button","name":"Edit draft (Enter)","visible":true}
+{"do":"wait","role":"button","name":"Reply (r)","visible":false}
+{"do":"wait","name":"message-webview","visible":true}
+{"do":"shot","path":"draft-reply.png"}
+{"do":"click","role":"button","name":"Edit draft (Enter)"}
+{"do":"wait","role":"window","name":"Draft","visible":true}
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"window","name":"Draft","visible":false}
+{"do":"key","keys":"numbersign"}
+{"do":"wait","dialog":"Delete this draft?"}
+{"do":"click","role":"button","name":"Delete"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"list-item","name":"Re: Trail map for Saturday","visible":false}
 {"do":"wait","role":"label","name":"1","in":{"role":"list-item","name":"Drafts"},"visible":false}
 
 # A worker from before drafts (the stand-in is one after a search for "worker old") keeps none: Drafts says how to

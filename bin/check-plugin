@@ -127,6 +127,7 @@ opens() { # path expected-output arguments...
 echo '[{"class":"chromium","title":"cloudmail","address":"0xbad"}]' >"$work/clients.json"
 opens "$work/stubs" 'uwsm-app -- cloudmail open' app
 opens "$work/stubs" 'uwsm-app -- cloudmail open cloudmail:screener' screener
+opens "$work/stubs" 'uwsm-app -- cloudmail open cloudmail:drafts' drafts
 [ ! -e "$work/focused" ] || { echo "check-plugin: open.sh focused a window that is not Cloudmail's" >&2; exit 1; }
 echo '[{"class":"chromium","title":"cloudmail","address":"0xbad"},{"class":"cloudmail","title":"Cloudmail (3)","address":"0x55d0c0ffee"}]' >"$work/clients.json"
 opens "$work/stubs" 'uwsm-app -- cloudmail open cloudmail:screener' screener
@@ -140,8 +141,8 @@ opens "$work/stubs" 'uwsm-app -- cloudmail open' app
 # Without Omarchy's launcher and Hyprland the app is still started; without cloudmail nothing is.
 opens "$work/bare" 'cloudmail open' app
 opens "$work/sys" 'open.sh: cloudmail is not installed' app
-opens "$work/stubs" "open.sh: app or screener, not 'x; touch $work/pwned'" "x; touch $work/pwned"
-opens "$work/stubs" "open.sh: app or screener, not ''"
+opens "$work/stubs" "open.sh: app, screener or drafts, not 'x; touch $work/pwned'" "x; touch $work/pwned"
+opens "$work/stubs" "open.sh: app, screener or drafts, not ''"
 [ ! -e "$work/pwned" ] || { echo "check-plugin: open.sh ran its argument" >&2; exit 1; }
 
 # The stand-in cloudmail: `bar` answers from bar.json or fails with bar.err, as the real one does on stderr;
@@ -237,6 +238,7 @@ look() {
 # What the stand-in cloudmail answers: an envelope as `cloudmail bar --json` prints it.
 printf '[]' >"$work/mail/inbox_data.json"
 printf '[]' >"$work/mail/screener_data.json"
+printf '0' >"$work/mail/drafts_count"
 sync_bar() {
   if [ -f "$work/mail/inbox.err" ]; then
     cp "$work/mail/inbox.err" "$work/mail/bar.err"
@@ -252,7 +254,8 @@ sync_bar() {
   jq -n --slurpfile inbox "$work/mail/inbox_data.json" \
     --argjson screener "$( [ "$screener_ok" = true ] && cat "$screener_file" || echo '[]' )" \
     --argjson screener_ok "$screener_ok" \
-    '{ok: true, data: {inbox: $inbox[0], screener: $screener, screener_ok: $screener_ok}, summary: "", breadcrumbs: [], meta: {limit: 100}}' \
+    --argjson drafts "$(cat "$work/mail/drafts_count")" \
+    '{ok: true, data: {inbox: $inbox[0], screener: $screener, screener_ok: $screener_ok, drafts: $drafts}, summary: "", breadcrumbs: [], meta: {limit: 100}}' \
     >"$work/mail/bar.json"
 }
 inbox() {
@@ -263,6 +266,10 @@ inbox() {
 screener() {
   rm -f "$work/mail/screener.err"
   printf '%s' "$1" >"$work/mail/screener_data.json"
+  sync_bar
+}
+drafts() {
+  printf '%s' "$1" >"$work/mail/drafts_count"
   sync_bar
 }
 fails() { # inbox|screener code kind
@@ -288,6 +295,7 @@ plain() {
 there=$work/shell/plugin
 open_app="bash '$there/open.sh' app"
 open_screener="bash '$there/open.sh' screener"
+open_drafts="bash '$there/open.sh' drafts"
 
 last timer 10 'every 900 s, repeating'
 # No cloudmail: a quiet glyph of its own, no timer, and a button that hands the browser the install page (and the
@@ -342,6 +350,22 @@ inbox '[]'
 look
 shows 5 'ok lit timed | 󰇰 | Cloudmail: 2 senders waiting'
 reads 5 'Cloudmail | 2 SENDERS WAITING | Open Cloudmail | Open Screener'
+
+# Waiting drafts (e.g. AI-drafted replies or new messages) light the bar too and offer Open Drafts.
+screener '[]'
+drafts 2
+look
+shows 5 'ok lit timed | 󰇰 | Cloudmail: 2 drafts'
+reads 5 'Cloudmail | 2 DRAFTS | Open Cloudmail | Open Drafts'
+ask 'click Open Drafts'
+ran 5 "$open_drafts"
+inbox "[$(thread 'Dana Lee' dana@example.com 'Lunch on Thursday?' 1000)]"
+screener "[$(sender a@example.com)]"
+drafts 1
+look
+shows 5 'ok lit timed | 󰇮 1 | Cloudmail: 1 unread, 1 sender waiting, 1 draft'
+reads 5 'Cloudmail | 1 UNREAD, 1 SENDER WAITING, 1 DRAFT | Dana Lee | Lunch on Thursday? | Open Screener | Open Drafts'
+drafts 0
 
 # More unread threads than the card has room for: the newest six, and how many more.
 inbox "$(jq -cn '[range(1;10) | {id: "t\(.)", subject: "Subject \(.)", snippet: "NEVER SHOWN", from: {name: "Sender \(.)", email: "s\(.)@example.com"}, unread: true, last_at: (100 - .)}]')"

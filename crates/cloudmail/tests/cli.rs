@@ -3373,7 +3373,7 @@ fn bar_uses_single_boot_request_and_falls_back_cleanly_on_older_workers() {
             "user": { "name": "owner", "role": "admin" },
             "identities": [{ "name": "Me", "email": "hi@example.com" }],
             "default_identity": { "name": "Me", "email": "hi@example.com" },
-            "counts": { "screener": 1, "inbox": 2, "inbox_unread": 1 },
+            "counts": { "screener": 1, "inbox": 2, "inbox_unread": 1, "drafts": 2 },
             "labels": [],
             "screener": [{ "email": "new@y.com", "name": "New", "thread_count": 1, "last_subject": "Hi", "last_at": 5 }],
             "threads": [thread_summary("t_1", "inbox", 1000)]
@@ -3389,6 +3389,8 @@ fn bar_uses_single_boot_request_and_falls_back_cleanly_on_older_workers() {
     assert_eq!(v["data"]["inbox"][0]["id"], "t_1");
     assert_eq!(v["data"]["screener"].as_array().unwrap().len(), 1);
     assert_eq!(v["data"]["screener"][0]["email"], "new@y.com");
+    assert_eq!(v["data"]["drafts"], 2);
+    assert!(v["summary"].as_str().unwrap().contains("2 drafts"), "{v}");
     let reqs = requests(&m);
     assert_eq!(reqs.len(), 1, "should collapse into 1 HTTP request: {reqs:?}");
     assert_eq!(reqs[0].path, "/api/boot?folder=inbox&limit=100&unread=1");

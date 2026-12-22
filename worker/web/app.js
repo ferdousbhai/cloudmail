@@ -873,14 +873,24 @@ function renderList() {
     rows = S.screener.map(screenRow);
     if (!rows.length && !S.loading) rows = [empty("Nobody waiting.", "Mail from someone new waits here until you let them in.")];
   } else if (S.view === "drafts") {
+    const n = c.drafts ?? S.drafts.length;
+    subtitle = S.loading || !n ? "" : `${n}${c.drafts == null && S.draftsCursor ? "+" : ""} ${n === 1 ? "draft" : "drafts"}`;
     rows = S.drafts.map((d) =>
       h(
         "div",
-        { class: "row", role: "listitem", onclick: () => openDraft(d.id) },
+        {
+          class: "row",
+          role: "listitem",
+          onclick: () => {
+            if (d.thread_id && !phone()) openThread(d.thread_id);
+            openDraft(d.id);
+          },
+        },
         h("div", { class: "from" }, d.to.length ? d.to.map(who).join(", ") : "(no recipient)"),
         h("div", { class: "when" }, d.attachment_count ? icon("clip") : null, when(d.updated_at)),
         h("div", { class: "subj" }, d.subject || "(no subject)"),
         h("div", { class: "snip" }, d.snippet),
+        d.thread_id ? h("div", { class: "tags" }, h("span", { class: "tag" }, "Reply")) : null,
       ),
     );
     if (!rows.length && !S.loading) rows = [empty("No drafts.", "What you write and don't send waits here.")];
