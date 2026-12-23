@@ -1046,6 +1046,16 @@ pub fn agent_guide() -> String {
 pub const AGENT_SKILL: crate::agent_skill::Skill = crate::agent_skill::Skill {
     name: "cloudmail",
     body: SKILL,
+    references: &[
+        (
+            "setup-admin.md",
+            include_str!("../../../skills/cloudmail/references/setup-admin.md"),
+        ),
+        (
+            "limits.md",
+            include_str!("../../../skills/cloudmail/references/limits.md"),
+        ),
+    ],
     cli: "cloudmail",
     version: env!("CARGO_PKG_VERSION"),
     adopts_legacy: false,
