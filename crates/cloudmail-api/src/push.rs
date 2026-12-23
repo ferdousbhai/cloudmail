@@ -5,7 +5,7 @@
 use std::io;
 use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::client::Client;
 use crate::error::{Error, ErrorKind, Result};
@@ -42,8 +42,14 @@ impl Client {
     /// Opens the push channel. `Ok(None)`: this worker has none (one deployed before it answers 404), so the caller
     /// checks on an interval instead.
     pub fn watch_socket(&self) -> Result<Option<Push>> {
+        self.watch_socket_with_timeout(CONNECT)
+    }
+
+    /// Like [`Self::watch_socket`], capping the connect/upgrade wait to `timeout` (at most `CONNECT`).
+    pub fn watch_socket_with_timeout(&self, timeout: Duration) -> Result<Option<Push>> {
         let url = format!("{}/api/watch", self.base_url());
-        let ws = match ws::connect(&url, &[("Authorization", self.auth())], CONNECT) {
+        let connect_timeout = timeout.min(CONNECT).max(Duration::from_millis(1));
+        let ws = match ws::connect(&url, &[("Authorization", self.auth())], connect_timeout) {
             Ok(ws) => ws,
             Err(WsError::Config(msg)) => return Err(Error::new(ErrorKind::Config, msg)),
             Err(WsError::Http { status, body }) => {
@@ -78,14 +84,33 @@ impl Push {
     /// Waits until the worker says the user's mail changed. An error means the channel is gone (closed, silent for
     /// too long, or the network failed): open it again, and catch up.
     pub fn wait(&mut self) -> Result<()> {
+        let _ = self.wait_until(None)?;
+        Ok(())
+    }
+
+    /// Like [`Self::wait`], stopping cleanly with `Ok(false)` once `deadline` is reached (without treating the
+    /// timeout as a connection failure).
+    pub fn wait_until(&mut self, deadline: Option<Instant>) -> Result<bool> {
         let mut asked = false;
+        let mut quiet_at = Instant::now() + QUIET;
         loop {
+            let now = Instant::now();
+            if deadline.is_some_and(|d| now >= d) {
+                return Ok(false);
+            }
+            let target = match deadline {
+                Some(d) if d < quiet_at => d,
+                _ => quiet_at,
+            };
+            let wait_for = target.saturating_duration_since(now).max(Duration::from_millis(1));
+            self.ws.get_ref().set_read_timeout(Some(wait_for)).map_err(network)?;
             match self.ws.read() {
                 Ok(Message::Text(text)) => {
                     asked = false;
+                    quiet_at = Instant::now() + QUIET;
                     let event = serde_json::from_str::<serde_json::Value>(text.as_str()).ok();
                     if event.as_ref().and_then(|v| v["event"].as_str()) == Some("changed") {
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
                 Ok(Message::Close(frame)) => {
@@ -95,13 +120,24 @@ impl Push {
                         why.map(|r| format!(" ({r})")).unwrap_or_default()
                     )));
                 }
-                Ok(_) => asked = false,
+                Ok(_) => {
+                    asked = false;
+                    quiet_at = Instant::now() + QUIET;
+                }
                 Err(WsError::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    let now = Instant::now();
+                    if deadline.is_some_and(|d| now >= d) {
+                        return Ok(false);
+                    }
+                    if now < quiet_at {
+                        continue;
+                    }
                     if asked {
                         return Err(network("the worker stopped answering"));
                     }
                     self.ws.send_text("ping").map_err(network)?;
                     asked = true;
+                    quiet_at = now + QUIET;
                 }
                 Err(e) => return Err(network(e)),
             }
@@ -425,5 +461,38 @@ mod tests {
             );
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn wait_until_times_out_cleanly_on_idle_socket_and_wakes_on_change() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (send_change_tx, send_change_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut ws = ws_accept(s);
+            if send_change_rx.recv_timeout(Duration::from_secs(5)).is_ok() {
+                let _ = ws.send_text(r#"{"event":"changed"}"#);
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            drop(ws);
+        });
+
+        let client = test_client(url);
+        let mut push = client.watch_socket().unwrap().unwrap();
+
+        let started = Instant::now();
+        let got = push.wait_until(Some(started + Duration::from_millis(120))).unwrap();
+        assert!(!got, "idle socket should return Ok(false) on deadline");
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        send_change_tx.send(()).unwrap();
+        let got = push.wait_until(Some(Instant::now() + Duration::from_secs(5))).unwrap();
+        assert!(got, "change arriving before deadline should return Ok(true)");
+
+        drop(push);
+        let _ = done_tx.send(());
+        server.join().unwrap();
     }
 }

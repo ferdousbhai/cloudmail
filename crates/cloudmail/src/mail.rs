@@ -906,7 +906,85 @@ pub fn raw(ctx: &Ctx, a: &RawArgs) -> CliResult {
 
 // ---------- watch ----------
 
+/// Parses a positive duration such as `90s`, `30m`, `2h`, `500ms`, `1d`, or compound `1h30m`.
+pub(crate) fn parse_duration(raw: &str) -> Option<Duration> {
+    let mut rest = raw.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut total_ms: u64 = 0;
+    while !rest.is_empty() {
+        let digits_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        if digits_end == 0 {
+            return None;
+        }
+        let value: u64 = rest[..digits_end].parse().ok()?;
+        rest = &rest[digits_end..];
+        let unit_end = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+        let mult_ms: u64 = match &rest[..unit_end] {
+            "ms" => 1,
+            "s" => 1_000,
+            "m" => 60_000,
+            "h" => 3_600_000,
+            "d" => 86_400_000,
+            _ => return None,
+        };
+        total_ms = total_ms.checked_add(value.checked_mul(mult_ms)?)?;
+        rest = &rest[unit_end..];
+    }
+    (total_ms > 0).then(|| Duration::from_millis(total_ms))
+}
+
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+/// Sleeps for `delay`, stopping early with `false` if `deadline` is reached first.
+fn sleep_until(delay: Duration, deadline: Option<Instant>) -> bool {
+    let Some(deadline) = deadline else {
+        std::thread::sleep(delay);
+        return true;
+    };
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return false;
+    };
+    if remaining <= delay {
+        std::thread::sleep(remaining);
+        return false;
+    }
+    std::thread::sleep(delay);
+    Instant::now() < deadline
+}
+
+/// Whether a `"thread"` event is an incoming unread message/reply (not our own sent echo or blocked mail).
+fn is_incoming_reply(t: &ThreadSummary) -> bool {
+    t.unread && t.folder != "blocked"
+}
+
 pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
+    let thread_filter = match a.thread.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CliError::usage("--thread cannot be empty").hint("pass a thread ID such as t_…"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let deadline = match a.timeout.as_deref() {
+        Some(raw) => {
+            let dur = parse_duration(raw)
+                .and_then(|d| Instant::now().checked_add(d))
+                .ok_or_else(|| {
+                    CliError::usage(format!("--timeout {raw} is not a valid duration"))
+                        .hint("use a positive duration with a unit, such as 90s, 30m, 2h, or 1h30m")
+                })?;
+            Some(dur)
+        }
+        None => None,
+    };
+
     let client = ctx.client()?;
     let folder = a.folder.as_str();
     let fetch = |since: Option<i64>, before: Option<i64>, limit: u32| {
@@ -960,41 +1038,43 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
         known: initial_known,
         checks: 0,
         max_checks: a.max_polls,
+        thread: thread_filter,
+        exit_on_first: a.exit_on_first,
     };
     let check = |w: &mut Watch| -> std::result::Result<Checked, CliError> {
         let result = fetch_page_and_changes(w.since);
         w.checks += 1;
         match result {
-            Ok((top, mut threads)) => {
-                threads.sort_by_key(|t| t.last_at);
-                let mut emitted_ids = HashSet::with_capacity(threads.len());
-                for t in &threads {
-                    emit(t, w.machine);
-                    w.since = w.since.max(t.last_at);
-                    emitted_ids.insert(t.id.clone());
-                }
+            Ok((top, threads)) => {
                 let full_page = top.len() == PAGE as usize;
-                if let Some(prev) = &w.known {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-                    let (removed, updated) = diff_snapshot(prev, &top, full_page, &emitted_ids);
-                    for (id, prev_folder) in removed {
-                        emit_deleted(&id, &prev_folder, now_ms, w.machine);
-                    }
-                    for t in updated {
-                        emit_updated(t, w.machine);
-                    }
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                let (events, exit_now) = w.apply_batch(&top, threads, full_page, now_ms);
+                for event in &events {
+                    emit_event(event, w.machine);
                 }
-                w.known = Some(snapshot_map(&top));
+                if exit_now {
+                    return Ok(Checked::Done);
+                }
             }
             Err(e) if matches!(e.kind, ErrorKind::Unauthorized | ErrorKind::Config) => return Err(e.into()),
             Err(e) => {
-                w.warn(&e);
-                return Ok(if w.done() { Checked::Done } else { Checked::Failed });
+                if !expired(deadline) {
+                    w.warn(&e);
+                }
+                return Ok(if w.done() || expired(deadline) {
+                    Checked::Done
+                } else {
+                    Checked::Failed
+                });
             }
         }
-        Ok(if w.done() { Checked::Done } else { Checked::Ok })
+        Ok(if w.done() || expired(deadline) {
+            Checked::Done
+        } else {
+            Checked::Ok
+        })
     };
 
     // The worker tells this watcher the moment mail changes, over a WebSocket; each time it does, and on every
@@ -1004,7 +1084,14 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
     let mut said = false;
     let mut failures = 0u32;
     loop {
-        match client.watch_socket() {
+        let socket = match deadline {
+            Some(d) => match d.checked_duration_since(Instant::now()) {
+                Some(rem) => client.watch_socket_with_timeout(rem),
+                None => return Ok(Response::silent()),
+            },
+            None => client.watch_socket(),
+        };
+        match socket {
             Ok(Some(mut push)) => {
                 if !said && !w.machine {
                     eprintln!("Watching {folder} as mail arrives (Ctrl+C to stop)…");
@@ -1015,9 +1102,16 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
                     Checked::Done => return Ok(Response::silent()),
                     Checked::Failed => {}
                     Checked::Ok => loop {
-                        if let Err(e) = push.wait() {
-                            w.warn(&e);
-                            break;
+                        match push.wait_until(deadline) {
+                            Ok(true) => {}
+                            Ok(false) => return Ok(Response::silent()),
+                            Err(e) => {
+                                if expired(deadline) {
+                                    return Ok(Response::silent());
+                                }
+                                w.warn(&e);
+                                break;
+                            }
                         }
                         match check(&mut w)? {
                             Checked::Done => return Ok(Response::silent()),
@@ -1028,6 +1122,9 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
                     },
                 }
                 drop(push);
+                if expired(deadline) {
+                    return Ok(Response::silent());
+                }
                 // A connection that held for a while reconnects at once (a deploy, a network change); one that keeps
                 // ending soon after it opens backs off, to a minute.
                 failures = if opened.elapsed() >= Duration::from_secs(60) {
@@ -1035,7 +1132,9 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
                 } else {
                     failures + 1
                 };
-                std::thread::sleep(backoff(failures));
+                if !sleep_until(backoff(failures), deadline) {
+                    return Ok(Response::silent());
+                }
             }
             Ok(None) => {
                 if !said {
@@ -1055,14 +1154,22 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
                     if Instant::now() >= until {
                         break;
                     }
-                    std::thread::sleep(Duration::from_secs(a.interval.max(1) * u64::from(failures.clamp(1, 6))));
+                    let delay = Duration::from_secs(a.interval.max(1) * u64::from(failures.clamp(1, 6)));
+                    if !sleep_until(delay, deadline) {
+                        return Ok(Response::silent());
+                    }
                 }
             }
             Err(e) if matches!(e.kind, ErrorKind::Unauthorized | ErrorKind::Config) => return Err(e.into()),
             Err(e) => {
+                if expired(deadline) {
+                    return Ok(Response::silent());
+                }
                 w.warn(&e);
                 failures += 1;
-                std::thread::sleep(backoff(failures));
+                if !sleep_until(backoff(failures), deadline) {
+                    return Ok(Response::silent());
+                }
             }
         }
     }
@@ -1130,18 +1237,84 @@ struct Watch {
     known: Option<BTreeMap<String, SeenThread>>,
     checks: u64,
     max_checks: Option<u64>,
+    thread: Option<String>,
+    exit_on_first: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum WatchEvent {
+    Thread(ThreadSummary),
+    Updated(ThreadSummary),
+    Deleted { id: String, folder: String, at: i64 },
 }
 
 enum Checked {
     Ok,
     Failed,
-    /// `--max-polls` reached.
+    /// `--max-polls`, `--exit-on-first`, or `--timeout` reached.
     Done,
 }
 
 impl Watch {
     fn done(&self) -> bool {
         self.max_checks.is_some_and(|m| self.checks >= m)
+    }
+
+    fn matches_thread(&self, id: &str) -> bool {
+        self.thread.as_deref().is_none_or(|wanted| wanted == id)
+    }
+
+    /// Applies one fetched `(top, changed)` batch, returning events to emit and whether `--exit-on-first` matched.
+    fn apply_batch(
+        &mut self,
+        top: &[ThreadSummary],
+        mut changed: Vec<ThreadSummary>,
+        full_page: bool,
+        now_ms: i64,
+    ) -> (Vec<WatchEvent>, bool) {
+        changed.sort_by_key(|t| t.last_at);
+        let mut emitted_ids = HashSet::with_capacity(changed.len());
+        let mut events = Vec::new();
+        let mut exit_now = false;
+        for t in changed {
+            self.since = self.since.max(t.last_at);
+            emitted_ids.insert(t.id.clone());
+            if !self.matches_thread(&t.id) {
+                continue;
+            }
+            if self.exit_on_first {
+                if is_incoming_reply(&t) {
+                    events.push(WatchEvent::Thread(t));
+                    exit_now = true;
+                    break;
+                }
+                continue;
+            }
+            events.push(WatchEvent::Thread(t));
+        }
+        if !exit_now {
+            if !self.exit_on_first
+                && let Some(prev) = &self.known
+            {
+                let (removed, updated) = diff_snapshot(prev, top, full_page, &emitted_ids);
+                for (id, prev_folder) in removed {
+                    if self.matches_thread(&id) {
+                        events.push(WatchEvent::Deleted {
+                            id,
+                            folder: prev_folder,
+                            at: now_ms,
+                        });
+                    }
+                }
+                for t in updated {
+                    if self.matches_thread(&t.id) {
+                        events.push(WatchEvent::Updated(t.clone()));
+                    }
+                }
+            }
+            self.known = Some(snapshot_map(top));
+        }
+        (events, exit_now)
     }
 
     fn warn(&self, e: &cloudmail_api::Error) {
@@ -1155,6 +1328,14 @@ impl Watch {
         } else {
             eprintln!("{}", output::terminal_safe(&format!("warning: {e} (retrying)")));
         }
+    }
+}
+
+fn emit_event(event: &WatchEvent, machine: bool) {
+    match event {
+        WatchEvent::Thread(t) => emit(t, machine),
+        WatchEvent::Updated(t) => emit_updated(t, machine),
+        WatchEvent::Deleted { id, folder, at } => emit_deleted(id, folder, *at, machine),
     }
 }
 
@@ -1429,5 +1610,157 @@ mod tests {
         let (removed, updated) = diff_snapshot(&prev, &current, true, &HashSet::new());
         assert_eq!(removed, vec![("t_del".to_string(), "inbox".to_string())]);
         assert_eq!(updated.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t_new"]);
+    }
+
+    #[test]
+    fn parse_duration_handles_units_compounds_and_invalid() {
+        assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_duration("30m"), Some(Duration::from_secs(30 * 60)));
+        assert_eq!(parse_duration("2h"), Some(Duration::from_secs(2 * 3600)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86_400)));
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration(" 2m15s250ms "), Some(Duration::from_millis(135_250)));
+
+        for bad in [
+            "",
+            "   ",
+            "0s",
+            "0ms",
+            "-5s",
+            "90",
+            "1.5h",
+            "1h 30m",
+            "5x",
+            "s",
+            "99999999999999999999h",
+        ] {
+            assert_eq!(parse_duration(bad), None, "expected None for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn watch_apply_batch_filters_by_thread() {
+        let mk = |id: &str, folder: &str, unread: bool, last_at: i64| ThreadSummary {
+            id: id.into(),
+            folder: folder.into(),
+            unread,
+            last_at,
+            ..Default::default()
+        };
+        let mut w = Watch {
+            machine: true,
+            since: 1000,
+            known: Some(snapshot_map(&[
+                mk("t_keep", "inbox", true, 1000),
+                mk("t_other", "inbox", true, 900),
+                mk("t_del", "inbox", true, 800),
+            ])),
+            checks: 0,
+            max_checks: None,
+            thread: Some("t_keep".into()),
+            exit_on_first: false,
+        };
+        // Only t_keep's state changes should be emitted; t_other's new activity and t_del's deletion are filtered out.
+        let top = vec![mk("t_other", "inbox", true, 2000), mk("t_keep", "archive", false, 1000)];
+        let (events, exit_now) = w.apply_batch(&top, vec![mk("t_other", "inbox", true, 2000)], false, 2500);
+        assert!(!exit_now);
+        assert_eq!(events, vec![WatchEvent::Updated(mk("t_keep", "archive", false, 1000))]);
+
+        // Deleting t_keep itself IS emitted when not in --exit-on-first mode.
+        let top2 = vec![mk("t_other", "inbox", true, 2000)];
+        let (events, exit_now) = w.apply_batch(&top2, vec![], false, 3000);
+        assert!(!exit_now);
+        assert_eq!(
+            events,
+            vec![WatchEvent::Deleted {
+                id: "t_keep".into(),
+                folder: "archive".into(),
+                at: 3000,
+            }]
+        );
+    }
+
+    #[test]
+    fn watch_exit_on_first_ignores_sent_echo_and_non_reply_noise() {
+        let mk = |id: &str, folder: &str, unread: bool, last_at: i64| ThreadSummary {
+            id: id.into(),
+            folder: folder.into(),
+            unread,
+            last_at,
+            ..Default::default()
+        };
+        let mut w = Watch {
+            machine: true,
+            since: 1000,
+            known: Some(snapshot_map(&[mk("t_1", "inbox", false, 1000)])),
+            checks: 0,
+            max_checks: None,
+            thread: Some("t_1".into()),
+            exit_on_first: true,
+        };
+        // Sent echo on t_1 (unread: false) + unrelated incoming t_2 (unread: true) must NOT trigger exit.
+        let sent_echo = mk("t_1", "archive", false, 1500);
+        let other = mk("t_2", "inbox", true, 1600);
+        let (events, exit_now) =
+            w.apply_batch(&[other.clone(), sent_echo.clone()], vec![sent_echo, other], false, 1700);
+        assert!(!exit_now);
+        assert!(events.is_empty(), "{events:?}");
+
+        // Manual archive/unread toggle on t_1 (no new message -> updated) must NOT trigger exit.
+        let toggled = mk("t_1", "inbox", true, 1500);
+        let (events, exit_now) = w.apply_batch(&[toggled], vec![], false, 1800);
+        assert!(!exit_now);
+        assert!(events.is_empty(), "{events:?}");
+
+        // Incoming unread reply on t_1 triggers immediate emit + exit.
+        let reply = mk("t_1", "inbox", true, 2000);
+        let (events, exit_now) = w.apply_batch(std::slice::from_ref(&reply), vec![reply.clone()], false, 2100);
+        assert!(exit_now);
+        assert_eq!(events, vec![WatchEvent::Thread(reply)]);
+    }
+
+    #[test]
+    fn watch_exit_on_first_without_thread_stops_after_first_unread() {
+        let mk = |id: &str, folder: &str, unread: bool, last_at: i64| ThreadSummary {
+            id: id.into(),
+            folder: folder.into(),
+            unread,
+            last_at,
+            ..Default::default()
+        };
+        let mut w = Watch {
+            machine: true,
+            since: 1000,
+            known: None,
+            checks: 0,
+            max_checks: None,
+            thread: None,
+            exit_on_first: true,
+        };
+        let sent = mk("t_sent", "archive", false, 1100);
+        let blocked = mk("t_blk", "blocked", true, 1200);
+        let first = mk("t_first", "inbox", true, 1300);
+        let second = mk("t_second", "screener", true, 1400);
+        let batch = vec![second.clone(), first.clone(), blocked.clone(), sent.clone()];
+        let (events, exit_now) = w.apply_batch(&batch, batch.clone(), false, 1500);
+        assert!(exit_now);
+        assert_eq!(events, vec![WatchEvent::Thread(first)]);
+    }
+
+    #[test]
+    fn sleep_until_respects_deadline() {
+        assert!(!sleep_until(Duration::from_secs(10), Some(Instant::now())));
+        let started = Instant::now();
+        assert!(!sleep_until(
+            Duration::from_secs(10),
+            Some(started + Duration::from_millis(40))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let started = Instant::now();
+        assert!(sleep_until(
+            Duration::from_millis(10),
+            Some(started + Duration::from_secs(5))
+        ));
     }
 }

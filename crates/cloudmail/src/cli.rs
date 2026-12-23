@@ -740,9 +740,18 @@ pub struct WatchArgs {
     pub interval: u64,
     #[arg(long, value_enum, default_value_t = WatchFolder::All)]
     pub folder: WatchFolder,
+    /// Only emit events for this thread ID (t_…)
+    #[arg(long, value_name = "THREAD_ID")]
+    pub thread: Option<String>,
     /// Also emit threads with activity after this time (Unix ms); default: only new activity
     #[arg(long)]
     pub since: Option<i64>,
+    /// Exit 0 right after emitting the first matching incoming unread thread event
+    #[arg(long)]
+    pub exit_on_first: bool,
+    /// Stop watching after this duration (e.g. 90s, 30m, 2h, 1h30m) and exit 0
+    #[arg(long, value_name = "DURATION")]
+    pub timeout: Option<String>,
     /// Stop after reading what changed this many times (default: run until interrupted)
     #[arg(long)]
     pub max_polls: Option<u64>,

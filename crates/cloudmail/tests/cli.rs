@@ -1270,6 +1270,149 @@ fn watch_emits_deleted_and_updated_events() {
 }
 
 #[test]
+fn watch_thread_filters_events_to_one_thread() {
+    let threads = Arc::new(Mutex::new(vec![
+        thread_summary("t_target", "inbox", 2000),
+        thread_summary("t_other", "inbox", 1500),
+    ]));
+    let store = threads.clone();
+    let push: PushHandler = Arc::new(move |mut ws, _| {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        {
+            let mut list = store.lock().unwrap();
+            list.push(thread_summary("t_noise", "inbox", 2500));
+            list.retain(|t| t["id"] != "t_other");
+            if let Some(t) = list.iter_mut().find(|t| t["id"] == "t_target") {
+                t["folder"] = json!("archive");
+                t["unread"] = json!(false);
+            }
+        }
+        ws.send_text(NOTICE).unwrap();
+        hold(ws);
+    });
+    let m = mock_push(mailbox(threads), Some(push));
+    let o = watch_within(
+        &m,
+        &["--thread", "t_target", "--interval", "3600", "--max-polls", "2"],
+        20,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "updated");
+    assert_eq!(lines[0]["thread"]["id"], "t_target");
+    assert_eq!(lines[0]["thread"]["folder"], "archive");
+}
+
+#[test]
+fn watch_exit_on_first_ignores_sent_echo_and_exits_on_unread_reply() {
+    let mut sent = thread_summary("t_target", "archive", 2000);
+    sent["unread"] = json!(false);
+    let threads = Arc::new(Mutex::new(vec![sent, thread_summary("t_other", "inbox", 2100)]));
+    let store = threads.clone();
+    let push: PushHandler = Arc::new(move |mut ws, _| {
+        // First push: only unrelated incoming mail and an updated read state, no reply on t_target.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        store.lock().unwrap().push(thread_summary("t_other_2", "inbox", 2500));
+        ws.send_text(NOTICE).unwrap();
+
+        // Second push: incoming unread reply arrives on t_target.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        {
+            let mut list = store.lock().unwrap();
+            if let Some(t) = list.iter_mut().find(|t| t["id"] == "t_target") {
+                t["folder"] = json!("inbox");
+                t["unread"] = json!(true);
+                t["last_at"] = json!(3000);
+                t["snippet"] = json!("Sounds good!");
+            }
+        }
+        ws.send_text(NOTICE).unwrap();
+        hold(ws);
+    });
+    let m = mock_push(mailbox(threads), Some(push));
+    let o = watch_within(
+        &m,
+        &[
+            "--folder",
+            "all",
+            "--thread",
+            "t_target",
+            "--since",
+            "1900",
+            "--exit-on-first",
+            "--timeout",
+            "15s",
+            "--interval",
+            "3600",
+        ],
+        20,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "thread");
+    assert_eq!(lines[0]["thread"]["id"], "t_target");
+    assert_eq!(lines[0]["thread"]["unread"], true);
+    assert_eq!(lines[0]["thread"]["last_at"], 3000);
+}
+
+#[test]
+fn watch_timeout_exits_cleanly_on_push_and_poll() {
+    // 1. Push WebSocket stays open and quiet: --timeout exits 0 promptly with empty stdout/stderr.
+    let threads = Arc::new(Mutex::new(vec![thread_summary("t_old", "inbox", 1000)]));
+    let m_push = mock_push(mailbox(threads.clone()), Some(Arc::new(|ws, _| hold(ws))));
+    let started = std::time::Instant::now();
+    let o = watch_within(
+        &m_push,
+        &[
+            "--folder",
+            "all",
+            "--thread",
+            "t_old",
+            "--exit-on-first",
+            "--timeout",
+            "250ms",
+            "--interval",
+            "3600",
+        ],
+        10,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // 2. Pre-push worker (404 on /api/watch) with huge --interval: --timeout still bounds the sleep cleanly.
+    let m_poll = mock(mailbox(threads));
+    let started = std::time::Instant::now();
+    let o = watch_within(&m_poll, &["--timeout", "250ms", "--interval", "3600"], 10);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
+}
+
+#[test]
+fn watch_rejects_invalid_timeout_and_empty_thread() {
+    let m = mock(default_handler);
+    for args in [
+        &["watch", "--timeout", "0s"][..],
+        &["watch", "--timeout", "90"][..],
+        &["watch", "--timeout", "bogus"][..],
+        &["watch", "--thread", "   "][..],
+    ] {
+        let o = cloudmail(&m, args, None);
+        assert_fails!(o, "usage");
+    }
+}
+
+#[test]
 fn attachment_save_uses_server_filename() {
     let m = mock(default_handler);
     let dir = temp_home("att");

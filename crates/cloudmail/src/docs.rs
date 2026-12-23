@@ -254,6 +254,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         &[
             "cloudmail watch",
             "cloudmail watch --folder screener",
+            "cloudmail watch --folder all --thread t_ad7e6e0b172e481aaa3c --exit-on-first --timeout 2h",
             "cloudmail watch --json | while read -r line; do echo \"$line\" | jq .thread.subject; done",
         ],
     ),
@@ -978,6 +979,8 @@ once on stderr; `cloudmail setup` updates it:
     # {"event":"thread","thread":{"id":"t_…","folder":"screener","from":{…},"subject":"…",…}}
     # {"event":"updated","thread":{"id":"t_…","folder":"archive","unread":false,…}}
     # {"event":"deleted","id":"t_…","folder":"inbox","at":1761280900000}
+    cloudmail watch --folder all --thread <tid> --since <send_ms> --exit-on-first --timeout 2h
+    # exits 0 on the first incoming unread reply in <tid> (ignoring sent echoes) or when --timeout elapses
 
 File-first local Markdown mirror and draft files:
 

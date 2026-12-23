@@ -129,11 +129,11 @@ cloudmail compose --to a@x.com --subject Invoice -m "Attached." --attach invoice
 cloudmail draft create --to a@x.com --subject Invoice -m "Attached."   # also: --reply-to <tid>
 cloudmail draft list                          # show | edit | send | delete <did>
 cloudmail search invoice --from jane@x.com --date last_30_days --attachment pdfs
-cloudmail watch --folder all                  # real-time push over WebSocket (JSONL when piped)
+cloudmail watch --folder all                  # real-time push over WebSocket (--thread, --exit-on-first, --timeout)
 ```
 
 - **Search refinements**: `--from`, `--to`, `--subject`, `--exact`, `--any`, `--none`, `--date` (`last_7_days`, `last_30_days`, `last_90_days`, `<year>`, or `--since`/`--before` ms), `--in inbox|archive|sent`, `--attachment` (`any`, `images`, `pdfs`, `calendar_invites`, `documents`, `spreadsheets`, `presentations`, `media`, `zip_files`), `--starred`, `--label <name>`.
-- **Push (`watch`)**: uses a per-user Hibernating Durable Object WebSocket (free tier, zero idle cost) with automatic reconnect and catch-up. Older workers fall back to `--interval` polling (default 30s).
+- **Push (`watch`)**: uses a per-user Hibernating Durable Object WebSocket (free tier, zero idle cost) with automatic reconnect and catch-up. Scope to one conversation and bound runtime with `--thread <tid> --since <ms> --exit-on-first --timeout 2h`. Older workers fall back to `--interval` polling (default 30s).
 - **Drafts**: live on the Worker (`5` in the app; threads with pending reply drafts show *Draft* / `has_draft`). Open compose windows also keep a local crash-recovery copy (without attachments) until sent, saved, or discarded.
 - **Desktop links & locale**: register `mailto:` via `xdg-mime default cloudmail.desktop x-scheme-handler/mailto`. `cloudmail open <id>` accepts `t_…` (marks read), `d_…`, `mailto:`, `cloudmail:screener`, and `cloudmail:drafts` (refuses anything else). Follows Omarchy's language and RTL settings live.
 
