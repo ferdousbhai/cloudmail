@@ -1,6 +1,6 @@
 # Cloudmail
 
-Self-hosted email on your own domains, running entirely inside your Cloudflare account (Email Routing, Email Service, D1, R2, Durable Objects): no mail server, no IMAP, no third-party mail provider. Ships with a HEY-style **Screener**, a fast native Linux desktop app (GTK4 + WebKitGTK), a browser PWA, an Omarchy bar widget, a JSON-first CLI, and a remote MCP server for AI agents.
+Private custom-domain email with a HEY-style **Screener**, native Linux desktop app (GTK4 + WebKitGTK), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account with no mail server, no IMAP, and no third-party mail provider.
 
 No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures it from a browser ([guide](docs/deploy.md)).
 
@@ -11,22 +11,6 @@ No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/
   <img src="docs/images/cloudmail-screener.webp" alt="The Screener: two new senders, each with Yes and No" width="49%">
 </p>
 
-## Architecture
-
-```text
-sender ─SMTP─▶ Email Routing ─▶ Worker email() ─▶ D1 (threads, FTS) + R2 (raw .eml, attachments)
-CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outbound)
-```
-
-| Path | Role |
-|---|---|
-| `worker/` | Cloudflare Worker (TypeScript): inbound mail, Screener, JSON API, web PWA, OAuth 2.1 + MCP |
-| `crates/cloudmail` | `cloudmail` CLI (alias `cmail`) |
-| `crates/cloudmail-gtk` | GTK4 + WebKitGTK desktop app (`cloudmail open`), follows Omarchy theme and language |
-| `crates/cloudmail-api` | Shared Rust API client, Secret Service keyring, WebSocket push |
-| `docs/API.md` | HTTP API, Web client, and MCP wire reference |
-
-Core behavior:
 - **Screener with sender auth**: first-time senders wait for Yes/No; people you email are auto-approved; `:direct` addresses (`support@`) skip screening. Unverified mail (failing DMARC, or aligned DKIM/SPF when no DMARC policy exists) cannot ride on an approval or join existing threads ([docs/screening.md](docs/screening.md)).
 - **Threads, stars, labels**: folders are `screener`, `inbox`, `archive`, and `blocked` (`sent` is a view), with Gmail-style stars and colored labels. Replies without threading headers join by subject if under 7 days old and the sender is already in the thread (never for lists/automated mail).
 - **Multi-domain & multi-user**: one inbox across domains; replies send from the receiving address. Admin can invite others (separate mail/Screener/settings, no Cloudflare account needed) and share role mailboxes like `support@`.
@@ -244,6 +228,21 @@ Set up the [web client](#web-client), then add a custom connector in claude.ai (
 
 MCP tools support listing, searching, reading (with `reply_notes`), organizing (read/archive/star/label/piles/screen), drafting, and sending (under send limits). They never delete mail (only discarded drafts), do not read/upload attachments, and expose no admin endpoints. Manage connections with `cloudmail mcp list` and `cloudmail mcp revoke <id>`. Non-OAuth clients can pass a machine token via `Authorization: Bearer …`.
 
+## Architecture
+
+```text
+sender ─SMTP─▶ Email Routing ─▶ Worker email() ─▶ D1 (threads, FTS) + R2 (raw .eml, attachments)
+CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outbound)
+```
+
+| Path | Role |
+|---|---|
+| `worker/` | Cloudflare Worker (TypeScript): inbound mail, Screener, JSON API, web PWA, OAuth 2.1 + MCP |
+| `crates/cloudmail` | `cloudmail` CLI (alias `cmail`) |
+| `crates/cloudmail-gtk` | GTK4 + WebKitGTK desktop app (`cloudmail open`), follows Omarchy theme and language |
+| `crates/cloudmail-api` | Shared Rust API client, Secret Service keyring, WebSocket push |
+| `docs/API.md` | HTTP API, Web client, and MCP wire reference |
+
 ## Limitations
 
 - **Custom domains only**: not for HEY ([`hey`](https://github.com/basecamp/hey-cli)), Gmail ([`gwscli`](https://developers.google.com/workspace/guides/workspace-cli)), or iCloud Mail ([`icloud`](https://github.com/ferdousbhai/icloud-for-omarchy)).
@@ -279,3 +278,14 @@ Development, tests, and release process: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 MIT
+
+## More Linux & Omarchy apps
+
+All native Linux and Omarchy apps live at [ferdousbhai.com](https://ferdousbhai.com):
+
+- [iCloud for Omarchy](https://github.com/ferdousbhai/icloud-for-omarchy): native Linux apps and CLIs for iCloud Mail, Calendar, Contacts, Notes, Reminders, Photos, Find My, and iCloud Drive.
+- [Omacloud](https://github.com/ferdousbhai/omacloud): encrypted backup, sync, and machine migration for Linux files, dotfiles, settings, and packages.
+- [Messages](https://github.com/ferdousbhai/messages-for-omarchy): WhatsApp, Telegram, and Signal in one GTK4 app with a Screener, local plaintext folders, and CLIs.
+- [Recall](https://github.com/ferdousbhai/recall-for-omarchy): offline Spotlight and semantic search for photos, screenshots, PDFs, audio, video, and code.
+- [Ghost](https://github.com/ferdousbhai/ghost): personal desktop assistant over your local mail, chats, calendar, notes, and files.
+- [For you](https://github.com/ferdousbhai/for-you): cross-app attention and decision hub across mail, chats, calendar, GitHub, and reminders.
