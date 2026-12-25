@@ -1023,7 +1023,7 @@ pub struct OpenArgs {
 
 #[derive(Args, Debug)]
 pub struct ConnectArgs {
-    /// The invite link: https://<worker>/invite/inv_…
+    /// The invite link: https://<worker>/invite/inv_… (or `-` to read it from stdin)
     pub invite: String,
     /// Replace the worker this machine is already connected to
     #[arg(long)]

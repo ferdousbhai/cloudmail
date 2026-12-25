@@ -54,8 +54,8 @@ release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
 curl -fsSLO "$release/cloudmail-macos-arm64.tar.gz"
 curl -fsSLO "$release/SHA256SUMS"
 grep 'cloudmail-macos-arm64.tar.gz' SHA256SUMS | shasum -a 256 -c
+mkdir -p ~/Applications ~/.local/bin
 tar -xzf cloudmail-macos-arm64.tar.gz -C ~/Applications
-mkdir -p ~/.local/bin
 ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
 ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cmail
 ```

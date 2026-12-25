@@ -943,10 +943,21 @@ fn connect_trades_an_invite_for_a_token_in_the_keyring() {
         "{file}"
     );
 
-    // Already connected: only with --force.
+    // Already connected: only with --force (also accepts `-` on stdin so the invite never appears in argv).
     let v = json_out(&run(&["connect", &good]));
     assert_eq!(v["error"]["code"], "error");
-    assert!(json_out(&run(&["connect", &good, "--force"]))["ok"].as_bool().unwrap());
+    let v = json_out(&cloudmail_env(
+        &m,
+        &["connect", "-", "--force"],
+        Some(&format!("{good}\n")),
+        &[
+            ("DBUS_SESSION_BUS_ADDRESS", Some(bus.address.as_str())),
+            ("XDG_CONFIG_HOME", Some(config.to_str().unwrap())),
+            ("CLOUDMAIL_API_URL", None),
+            ("CLOUDMAIL_API_TOKEN", None),
+        ],
+    ));
+    assert!(v["ok"].as_bool().unwrap(), "{v}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1000,10 +1011,21 @@ fn connect_trades_an_invite_for_a_token_in_the_keyring() {
         "{file}"
     );
 
-    // Already connected: only with --force.
+    // Already connected: only with --force (also accepts `-` on stdin so the invite never appears in argv).
     let v = json_out(&run(&["connect", &good]));
     assert_eq!(v["error"]["code"], "error");
-    assert!(json_out(&run(&["connect", &good, "--force"]))["ok"].as_bool().unwrap());
+    let v = json_out(&cloudmail_env(
+        &m,
+        &["connect", "-", "--force"],
+        Some(&format!("{good}\n")),
+        &[
+            (cloudmail_api::keyring::KEYCHAIN_PATH_ENV, Some(kc.path_str())),
+            ("XDG_CONFIG_HOME", Some(config.to_str().unwrap())),
+            ("CLOUDMAIL_API_URL", None),
+            ("CLOUDMAIL_API_TOKEN", None),
+        ],
+    ));
+    assert!(v["ok"].as_bool().unwrap(), "{v}");
     drop(kc);
     let _ = std::fs::remove_dir_all(&home);
 }

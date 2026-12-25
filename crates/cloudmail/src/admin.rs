@@ -583,7 +583,18 @@ fn parse_invite(link: &str) -> Option<(&str, &str)> {
 }
 
 pub fn connect(args: &ConnectArgs) -> CliResult {
-    let (api_url, code) = parse_invite(&args.invite).ok_or_else(|| {
+    let invite_raw = if args.invite.trim() == "-" {
+        let from_stdin = crate::mail::read_stdin()?;
+        let trimmed = from_stdin.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(CliError::usage("no invite link on stdin")
+                .hint("pipe the invite link on stdin, e.g. `cloudmail connect - < invite.txt`"));
+        }
+        trimmed
+    } else {
+        args.invite.clone()
+    };
+    let (api_url, code) = parse_invite(&invite_raw).ok_or_else(|| {
         CliError::usage("that isn't a Cloudmail invite link")
             .hint("it looks like https://cloudmail.<name>.workers.dev/invite/inv_…")
     })?;

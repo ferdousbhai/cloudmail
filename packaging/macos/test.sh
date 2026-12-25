@@ -93,6 +93,47 @@ PATH="$work/mockbin:$PATH" \
 [[ -x "$work/home/Applications/Cloudmail.app/Contents/MacOS/CloudmailApp" ]] || { echo "install did not unpack Cloudmail.app" >&2; exit 1; }
 [[ -L "$work/home/bin/cloudmail" && -L "$work/home/bin/cmail" ]] || { echo "install did not symlink cloudmail/cmail" >&2; exit 1; }
 
+# Atomic upgrade over an existing Cloudmail.app leaves no leftover .prev/.install staging dirs.
+printf 'old' > "$work/home/Applications/Cloudmail.app/stale-marker"
+PATH="$work/mockbin:$PATH" \
+  HOME="$work/home" \
+  TMPDIR="$work/" \
+  MOCK_DIST="$work/dist" \
+  MOCK_UNAME_S=Darwin \
+  MOCK_UNAME_M=arm64 \
+  MOCK_MACOS_VER=15.2 \
+  CLOUDMAIL_RELEASES_URL="https://mock.local/releases" \
+  CLOUDMAIL_APP_DIR="$work/home/Applications" \
+  CLOUDMAIL_BIN_DIR="$work/home/bin" \
+  CLOUDMAIL_NO_INIT=1 \
+  bash "$repo_root/packaging/macos/install.sh" --user >/dev/null
+[[ ! -e "$work/home/Applications/Cloudmail.app/stale-marker" ]] || { echo "upgrade did not replace old Cloudmail.app" >&2; exit 1; }
+for stray in "$work/home/Applications"/.Cloudmail.app.*; do
+  if [[ -e "$stray" || -L "$stray" ]]; then
+    echo "upgrade left stray staging/backup directory: $stray" >&2
+    exit 1
+  fi
+done
+
+# Reject malformed non-64-hex SHA256SUMS entry.
+mkdir -p "$work/malformed-dist"
+cp "$work/dist/cloudmail-macos-arm64.tar.gz" "$work/malformed-dist/"
+printf 'not-a-sha256  cloudmail-macos-arm64.tar.gz\n' > "$work/malformed-dist/SHA256SUMS"
+if PATH="$work/mockbin:$PATH" \
+  HOME="$work/bad-home" \
+  MOCK_DIST="$work/malformed-dist" \
+  MOCK_UNAME_S=Darwin \
+  MOCK_UNAME_M=arm64 \
+  MOCK_MACOS_VER=15.2 \
+  CLOUDMAIL_RELEASES_URL="https://mock.local/releases" \
+  CLOUDMAIL_APP_DIR="$work/bad-home/Applications" \
+  CLOUDMAIL_BIN_DIR="$work/bad-home/bin" \
+  CLOUDMAIL_NO_INIT=1 \
+  bash "$repo_root/packaging/macos/install.sh" >/dev/null 2>&1; then
+  echo "install.sh should reject malformed SHA-256 digest" >&2
+  exit 1
+fi
+
 # Fail closed on Intel macOS.
 if PATH="$work/mockbin:$PATH" MOCK_DIST="$work/dist" MOCK_UNAME_S=Darwin MOCK_UNAME_M=x86_64 \
   bash "$repo_root/packaging/macos/install.sh" >/dev/null 2>&1; then

@@ -472,21 +472,24 @@ public final class AppStore: ObservableObject {
         guard let binary = client.cliPath else { return }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = ["watch", "--folder", "all", "--json"]
+        proc.arguments = ["watch", "--folder=all", "--json"]
         let outPipe = Pipe()
+        proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = outPipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
 
+        let lineBuffer = JSONLineBuffer()
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
+            let lines: [Data]
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                return
+                lines = lineBuffer.finish()
+            } else {
+                lines = lineBuffer.append(data)
             }
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            for rawLine in text.split(whereSeparator: \.isNewline) {
-                guard let lineData = rawLine.data(using: .utf8),
-                      let ev = try? JSONDecoder().decode(WatchEvent.self, from: lineData) else { continue }
+            for lineData in lines {
+                guard let ev = try? JSONDecoder().decode(WatchEvent.self, from: lineData) else { continue }
                 Task { @MainActor [weak self] in
                     await self?.handleWatchEvent(ev)
                 }

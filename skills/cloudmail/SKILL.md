@@ -50,6 +50,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 ```sh
 release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
 curl -fsSLO "$release/cloudmail-macos-arm64.tar.gz" && curl -fsSLO "$release/SHA256SUMS"
+mkdir -p ~/Applications ~/.local/bin
 grep 'cloudmail-macos-arm64.tar.gz' SHA256SUMS | shasum -a 256 -c && tar -xzf cloudmail-macos-arm64.tar.gz -C ~/Applications
-mkdir -p ~/.local/bin && ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
+ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
 ```

@@ -79,7 +79,13 @@ fi
 tmp_base="${TMPDIR:-/tmp}"
 tmp_base="${tmp_base%/}"
 work="$(mktemp -d "${tmp_base}/cloudmail-install.XXXXXX")"
+stage_dst=""
+backup_dst=""
 cleanup() {
+  if [[ -n "$backup_dst" && -d "$backup_dst" && ! -e "$app_dir/Cloudmail.app" ]]; then
+    mv -- "$backup_dst" "$app_dir/Cloudmail.app" 2>/dev/null || true
+  fi
+  [[ -z "$stage_dst" ]] || rm -rf -- "$stage_dst" 2>/dev/null || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -90,10 +96,11 @@ printf 'Downloading %s and SHA256SUMS...\n' "$archive"
 curl -fsSLo "$work/$archive" "$releases_url/$archive"
 curl -fsSLo "$work/SHA256SUMS" "$releases_url/SHA256SUMS"
 
-# Verify SHA-256 strictly before extracting anything (fail closed if missing or mismatched).
-expected_line="$(awk -v target="$archive" '$2 == target || $2 == "*" target { print $1 "  " target; found=1; exit } END { exit !found }' "$work/SHA256SUMS")" \
+# Verify SHA-256 strictly before extracting anything (fail closed if missing, malformed, or mismatched).
+expected_digest="$(awk -v target="$archive" '$2 == target || $2 == "*" target { print $1; found=1; exit } END { exit !found }' "$work/SHA256SUMS")" \
   || die "SHA256SUMS does not contain an entry for $archive"
-printf '%s\n' "$expected_line" > "$work/expected.sha256"
+[[ "$expected_digest" =~ ^[0-9a-fA-F]{64}$ ]] || die "SHA256SUMS entry for $archive is not a valid 64-hex SHA-256 digest"
+printf '%s  %s\n' "$expected_digest" "$archive" > "$work/expected.sha256"
 
 (
   cd -- "$work"
@@ -113,10 +120,18 @@ tar -xzf "$work/$archive" -C "$work/unpack"
 
 mkdir -p "$app_dir" "$bin_dir"
 stage_dst="$app_dir/.Cloudmail.app.install.$$"
-rm -rf -- "$stage_dst"
-mv -- "$work/unpack/Cloudmail.app" "$stage_dst"
-rm -rf -- "$app_dir/Cloudmail.app"
+backup_dst="$app_dir/.Cloudmail.app.prev.$$"
+rm -rf -- "$stage_dst" "$backup_dst"
+cp -Rp "$work/unpack/Cloudmail.app" "$stage_dst"
+if [[ -e "$app_dir/Cloudmail.app" || -L "$app_dir/Cloudmail.app" ]]; then
+  mv -- "$app_dir/Cloudmail.app" "$backup_dst"
+fi
 mv -- "$stage_dst" "$app_dir/Cloudmail.app"
+stage_dst=""
+if [[ -e "$backup_dst" || -L "$backup_dst" ]]; then
+  rm -rf -- "$backup_dst"
+fi
+backup_dst=""
 
 cli_target="$app_dir/Cloudmail.app/Contents/Helpers/cloudmail"
 ln -sfn "$cli_target" "$bin_dir/cloudmail"
