@@ -837,10 +837,13 @@ impl Ui {
                 list_item.set_child(gtk::Widget::NONE);
             });
         }
+        // Keep `single_click_activate` off: in GTK 4's ListView, enabling it selects rows on pointer hover,
+        // which opens (and marks read) every email the cursor passes over. Single click still selects a row
+        // and opens it in the reader; double-click activates (opens Compose in Drafts).
         let list_view = gtk::ListView::builder()
             .model(&thread_selection)
             .factory(&factory)
-            .single_click_activate(true)
+            .single_click_activate(false)
             .build();
         list_view.add_css_class("threadlist");
 
@@ -1146,7 +1149,7 @@ impl Ui {
                 }
             }
         ));
-        // A click on a draft opens it, as Enter does; the keyboard's j and k only move along the list.
+        // A double-click on a draft opens it in Compose, as Enter does; a single click or j/k previews it in the reader.
         ui.list_view.connect_activate(clone!(
             #[weak]
             ui,
@@ -3263,7 +3266,7 @@ impl Ui {
             window.present();
             return;
         }
-        // Enter and a click both ask; one window is enough.
+        // Enter and a double-click both ask; one window is enough.
         if !self.draft_opening.borrow_mut().insert(id.clone()) {
             return;
         }
