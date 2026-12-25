@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 mod support;
 
 const NO_BUS: &str = "unix:path=/nonexistent/cloudmail-test-bus";
+const NO_KEYCHAIN: &str = "/nonexistent/cloudmail-test.keychain-db";
 
 #[derive(Debug, Clone)]
 struct Req {
@@ -242,8 +243,9 @@ fn cloudmail(m: &Mock, args: &[&str], stdin: Option<&str>) -> Output {
 fn cloudmail_env(m: &Mock, args: &[&str], stdin: Option<&str>, env: &[(&str, Option<&str>)]) -> Output {
     let home = temp_home("home");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cloudmail"));
-    // Never the real session bus (the keyring): a test that needs one gives its own.
+    // Never the real session bus or login keychain: a test that needs one gives its own.
     cmd.env("DBUS_SESSION_BUS_ADDRESS", NO_BUS);
+    cmd.env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN);
     cmd.args(args)
         // Nor the user's data directory: the CLI renames the app's old .desktop file in a mimeapps.list there.
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -890,6 +892,7 @@ fn setup_is_only_for_the_admin() {
     assert!(requests(&m).iter().all(|r| r.path == "/api/me"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn connect_trades_an_invite_for_a_token_in_the_keyring() {
     let m = mock(|r| match r.path.as_str() {
@@ -944,6 +947,64 @@ fn connect_trades_an_invite_for_a_token_in_the_keyring() {
     let v = json_out(&run(&["connect", &good]));
     assert_eq!(v["error"]["code"], "error");
     assert!(json_out(&run(&["connect", &good, "--force"]))["ok"].as_bool().unwrap());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn connect_trades_an_invite_for_a_token_in_the_keyring() {
+    let m = mock(|r| match r.path.as_str() {
+        "/api/connect" if r.body["code"] == "inv_good" => {
+            ok(json!({ "ok": true, "token": "cm_secret", "user": { "name": "sara", "role": "user" } }))
+        }
+        "/api/connect" => (
+            403,
+            br#"{"error":"this invite is invalid, used or expired; ask for a new one"}"#.to_vec(),
+            "application/json",
+        ),
+        _ => default_handler(r),
+    });
+    let home = temp_home("connect-mac");
+    let kc = support::TestKeychain::create(&home.join("kc"));
+    let config = home.join("config");
+    let run = |args: &[&str]| {
+        cloudmail_env(
+            &m,
+            args,
+            None,
+            &[
+                (cloudmail_api::keyring::KEYCHAIN_PATH_ENV, Some(kc.path_str())),
+                ("XDG_CONFIG_HOME", Some(config.to_str().unwrap())),
+                ("CLOUDMAIL_API_URL", None),
+                ("CLOUDMAIL_API_TOKEN", None),
+            ],
+        )
+    };
+
+    let o = run(&["connect", "https://example.org/not-an-invite"]);
+    assert_eq!(json_out(&o)["error"]["code"], "usage");
+
+    let used = format!("{}/invite/inv_used", m.url);
+    let v = json_out(&run(&["connect", &used]));
+    assert_eq!(v["error"]["code"], "unauthorized");
+    assert!(v["error"]["hint"].as_str().unwrap().contains("new link"));
+
+    let good = format!("{}/invite/inv_good", m.url);
+    let v = json_out(&run(&["connect", &good]));
+    assert_eq!(v["data"]["user"]["name"], "sara", "{v}");
+    let shown = json_out(&run(&["config", "show", "--show-token"]));
+    assert_eq!(shown["data"]["api_token"], "cm_secret", "{shown}");
+    let file = std::fs::read_to_string(config.join("cloudmail/config.toml")).unwrap();
+    assert!(
+        file.contains(&format!("api_url = \"{}\"", m.url)) && !file.contains("cm_secret"),
+        "{file}"
+    );
+
+    // Already connected: only with --force.
+    let v = json_out(&run(&["connect", &good]));
+    assert_eq!(v["error"]["code"], "error");
+    assert!(json_out(&run(&["connect", &good, "--force"]))["ok"].as_bool().unwrap());
+    drop(kc);
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1082,6 +1143,7 @@ fn watch_within(m: &Mock, args: &[&str], secs: u64) -> Output {
         .arg("watch")
         .args(args)
         .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+        .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
         .env("HOME", &home)
@@ -1213,6 +1275,7 @@ fn watch_stops_when_the_token_is_refused() {
     let o = Command::new(env!("CARGO_BIN_EXE_cloudmail"))
         .args(["watch", "--since", "0"])
         .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+        .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
         .env("HOME", &home)
@@ -1628,6 +1691,7 @@ fn open_starts_the_desktop_app_with_its_links() {
 
 /// A default mail app chosen before the app was renamed (0.8) names its old `.desktop` file: any run of the CLI points
 /// it at `cloudmail.desktop`, once, in both places a mimeapps.list may be, and leaves the rest of the file alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_mailto_default_follows_the_app_to_its_new_name() {
     let m = mock(default_handler);
@@ -1653,13 +1717,21 @@ fn a_mailto_default_follows_the_app_to_its_new_name() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The command line is GTK-free: it links nothing of GTK, and `--help` and `--version` need no display.
+/// The command line is GUI-free: it links nothing of GTK/AppKit, and `--help` and `--version` need no display.
 #[test]
 fn the_command_line_needs_no_display_and_links_no_gtk() {
     let exe = env!("CARGO_BIN_EXE_cloudmail");
-    let libraries = Command::new("ldd").arg(exe).output().expect("ldd runs");
-    let libraries = String::from_utf8_lossy(&libraries.stdout);
-    for gui in ["libgtk", "libgdk", "libwebkit", "libadwaita"] {
+    #[cfg(target_os = "macos")]
+    let libraries = {
+        let out = Command::new("otool").args(["-L", exe]).output().expect("otool runs");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let libraries = {
+        let out = Command::new("ldd").arg(exe).output().expect("ldd runs");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for gui in ["libgtk", "libgdk", "libwebkit", "libadwaita", "AppKit", "WebKit"] {
         assert!(!libraries.contains(gui), "cloudmail links {gui}:\n{libraries}");
     }
     let home = temp_home("nodisplay");
@@ -1669,6 +1741,7 @@ fn the_command_line_needs_no_display_and_links_no_gtk() {
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+            .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
@@ -1959,6 +2032,7 @@ fn bad_attachments_fail_before_anything_is_sent() {
 
 // ---------- the keyring (tests/support) ----------
 
+#[cfg(target_os = "linux")]
 #[test]
 fn secrets_live_in_the_keyring() {
     let m = mock(default_handler);
@@ -1969,11 +2043,11 @@ fn secrets_live_in_the_keyring() {
     std::fs::write(&cfg, format!("api_url = \"{}\"\napi_token = \"test-token\"\n", m.url)).unwrap();
     let mut bus = support::Bus::start(&home.join("bus"));
     let keyring = support::keyring(&mut bus, &[]);
-    let run = |args: &[&str], address: &str| {
+    let run = |args: &[&str], stdin: Option<&str>, address: &str| {
         cloudmail_env(
             &m,
             args,
-            None,
+            stdin,
             &[
                 ("DBUS_SESSION_BUS_ADDRESS", Some(address)),
                 ("XDG_CONFIG_HOME", Some(config.to_str().unwrap())),
@@ -1982,7 +2056,7 @@ fn secrets_live_in_the_keyring() {
             ],
         )
     };
-    let o = run(&["inbox"], &bus.address);
+    let o = run(&["inbox"], None, &bus.address);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert_eq!(
         support::secret(&keyring, "api_token").as_deref(),
@@ -1990,16 +2064,24 @@ fn secrets_live_in_the_keyring() {
         "an older config's token moves to the keyring"
     );
     assert!(!std::fs::read_to_string(&cfg).unwrap().contains("api_token"));
-    assert!(run(&["inbox"], &bus.address).status.success(), "and is read from there");
+    assert!(
+        run(&["inbox"], None, &bus.address).status.success(),
+        "and is read from there"
+    );
 
-    let o = run(&["config", "set", "api-token", "rotated"], &bus.address);
+    let o = run(&["config", "set", "api-token", "rotated"], None, &bus.address);
     assert!(o.status.success());
     assert_eq!(support::secret(&keyring, "api_token").as_deref(), Some("rotated"));
     assert!(!std::fs::read_to_string(&cfg).unwrap().contains("rotated"));
 
+    // Token can also be piped via stdin (`-`) so it never appears in argv.
+    let o = run(&["config", "set", "api-token", "-"], Some("from-stdin\n"), &bus.address);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(support::secret(&keyring, "api_token").as_deref(), Some("from-stdin"));
+
     // No Secret Service: a clear error, never a file.
     let lonely = support::Bus::start(&home.join("lonely-bus"));
-    let o = run(&["inbox"], &lonely.address);
+    let o = run(&["inbox"], None, &lonely.address);
     assert_fails!(o, "auth");
     let v = json_out(&o);
     assert_eq!(v["error"]["code"], "not_configured");
@@ -2010,6 +2092,66 @@ fn secrets_live_in_the_keyring() {
             .contains("keyring (Secret Service) isn't available"),
         "{v}"
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn secrets_live_in_the_keyring() {
+    let m = mock(default_handler);
+    let home = temp_home("keyring-mac");
+    let config = home.join("config");
+    let cfg = config.join("cloudmail/config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, format!("api_url = \"{}\"\napi_token = \"test-token\"\n", m.url)).unwrap();
+    let kc = support::TestKeychain::create(&home.join("kc"));
+    let run = |args: &[&str], stdin: Option<&str>, kc_path: &str| {
+        cloudmail_env(
+            &m,
+            args,
+            stdin,
+            &[
+                (cloudmail_api::keyring::KEYCHAIN_PATH_ENV, Some(kc_path)),
+                ("XDG_CONFIG_HOME", Some(config.to_str().unwrap())),
+                ("CLOUDMAIL_API_URL", None),
+                ("CLOUDMAIL_API_TOKEN", None),
+            ],
+        )
+    };
+    let o = run(&["inbox"], None, kc.path_str());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!std::fs::read_to_string(&cfg).unwrap().contains("api_token"));
+    let shown = json_out(&run(&["config", "show", "--show-token"], None, kc.path_str()));
+    assert_eq!(shown["data"]["api_token"], "test-token", "{shown}");
+    assert!(
+        run(&["inbox"], None, kc.path_str()).status.success(),
+        "and is read from macOS Keychain"
+    );
+
+    // Token piped via stdin (`-`) never touches argv or config.toml.
+    let o = run(
+        &["config", "set", "api-token", "-"],
+        Some("rotated-stdin\n"),
+        kc.path_str(),
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let shown = json_out(&run(&["config", "show", "--show-token"], None, kc.path_str()));
+    assert_eq!(shown["data"]["api_token"], "rotated-stdin", "{shown}");
+    assert!(!std::fs::read_to_string(&cfg).unwrap().contains("rotated-stdin"));
+
+    // Missing keychain fails closed with a clear keyring error (never a plaintext fallback).
+    let o = run(&["inbox"], None, NO_KEYCHAIN);
+    assert_fails!(o, "auth");
+    let v = json_out(&o);
+    assert_eq!(v["error"]["code"], "not_configured");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("macOS Keychain keyring isn't available"),
+        "{v}"
+    );
+    drop(kc);
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -3256,6 +3398,7 @@ fn skill_refresh_requires_explicit_opt_in_and_does_not_adopt_unmarked_copies() {
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+            .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
             .output()
             .unwrap()
     };
@@ -3824,6 +3967,7 @@ fn sync_follow_updates_mirror_on_live_push() {
             "2",
         ])
         .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+        .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("HOME", &root)

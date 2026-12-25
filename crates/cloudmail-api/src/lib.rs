@@ -1,4 +1,4 @@
-//! Shared API client, types, config and text helpers for the cloudmail CLI and GTK app.
+//! Shared API client, types, config and text helpers for the cloudmail CLI and desktop apps.
 
 pub mod attach;
 pub mod base64;
@@ -6,6 +6,7 @@ pub mod client;
 pub mod clock;
 pub mod config;
 mod curl;
+#[cfg(target_os = "linux")]
 pub mod dbus;
 pub mod desktop;
 pub mod error;

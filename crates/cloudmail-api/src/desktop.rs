@@ -14,6 +14,7 @@ pub const DESKTOP_FILE: &str = "cloudmail.desktop";
 
 /// The `mimeapps.list` files a choice of default application may be in: the user's own, and the older place under
 /// the data directory that some tools still write.
+#[cfg(target_os = "linux")]
 fn mimeapps_files() -> Vec<PathBuf> {
     [
         crate::xdg::config_dir().map(|dir| dir.join("mimeapps.list")),
@@ -26,11 +27,20 @@ fn mimeapps_files() -> Vec<PathBuf> {
 
 /// Renames the old `.desktop` file to the new one in the user's `mimeapps.list` files, and answers which it changed.
 /// A file without the old name is not written, so after the first run this only reads.
+/// No-op on non-Linux systems (macOS uses Launch Services, not Freedesktop `mimeapps.list`).
+#[cfg(target_os = "linux")]
 pub fn migrate_mimeapps() -> Vec<PathBuf> {
     mimeapps_files()
         .into_iter()
         .filter(|path| migrate_file(path).unwrap_or(false))
         .collect()
+}
+
+/// Renames the old `.desktop` file to the new one in the user's `mimeapps.list` files, and answers which it changed.
+/// No-op on non-Linux systems (macOS uses Launch Services, not Freedesktop `mimeapps.list`).
+#[cfg(not(target_os = "linux"))]
+pub fn migrate_mimeapps() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Renames the old `.desktop` file in one `mimeapps.list`, replacing it in one step (a temporary file beside it,

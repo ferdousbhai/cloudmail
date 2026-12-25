@@ -173,6 +173,10 @@ mod tests {
             zone_of_path("../usr/share/zoneinfo/posix/America/New_York").as_deref(),
             Some("America/New_York")
         );
+        assert_eq!(
+            zone_of_path("/var/db/timezone/zoneinfo/America/Los_Angeles").as_deref(),
+            Some("America/Los_Angeles")
+        );
         assert_eq!(zone_of_path("/etc/localtime"), None);
     }
 

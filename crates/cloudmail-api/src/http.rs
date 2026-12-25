@@ -488,6 +488,11 @@ fn write_request(conn: &mut Connection, head: &[u8], body: Option<&[u8]>) -> io:
     }
 }
 
+#[cfg(target_os = "linux")]
+const POLL_RDHUP: libc::c_short = libc::POLLRDHUP;
+#[cfg(not(target_os = "linux"))]
+const POLL_RDHUP: libc::c_short = 0;
+
 fn pooled_conn_alive(reader: &BufReader<Connection>) -> bool {
     if !reader.buffer().is_empty() {
         return false;
@@ -495,7 +500,7 @@ fn pooled_conn_alive(reader: &BufReader<Connection>) -> bool {
     let fd = reader.get_ref().socket().as_raw_fd();
     let mut pfd = libc::pollfd {
         fd,
-        events: libc::POLLIN | libc::POLLRDHUP,
+        events: libc::POLLIN | POLL_RDHUP,
         revents: 0,
     };
     // SAFETY: `fd` is owned by `reader` for the duration of this non-blocking poll.
@@ -503,7 +508,7 @@ fn pooled_conn_alive(reader: &BufReader<Connection>) -> bool {
     if ready == 0 {
         return true;
     }
-    if ready < 0 || pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL | libc::POLLRDHUP) != 0 {
+    if ready < 0 || pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL | POLL_RDHUP) != 0 {
         return false;
     }
     if pfd.revents & libc::POLLIN != 0 {

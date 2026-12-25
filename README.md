@@ -1,6 +1,6 @@
 # Cloudmail
 
-Private custom-domain email with a HEY-style **Screener**, native Linux desktop app (GTK4 + WebKitGTK), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account with no mail server, no IMAP, and no third-party mail provider.
+Private custom-domain email with a HEY-style **Screener**, native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit on Apple Silicon macOS), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account with no mail server, no IMAP, and no third-party mail provider.
 
 No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures it from a browser ([guide](docs/deploy.md)).
 
@@ -19,8 +19,8 @@ No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/
 ## Install
 
 Requirements:
-- **Admin**: a domain (DNS can be moved during setup), a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included), Node.js/npm for `cloudmail setup`, and a Linux Secret Service keyring (GNOME Keyring, KeePassXC, etc.).
-- **Invited user**: just the CLI/app and a keyring, then [connect](#share-it-with-someone).
+- **Admin**: a domain (DNS can be moved during setup), a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included), Node.js/npm for `cloudmail setup`, and an OS keyring (Secret Service such as GNOME Keyring/KeePassXC on Linux, or macOS Keychain on Apple Silicon macOS).
+- **Invited user**: just the CLI/app and an OS keyring, then [connect](#share-it-with-someone).
 
 **Omarchy / Arch Linux (x86_64 and aarch64):**
 
@@ -45,6 +45,28 @@ echo "Include = /etc/pacman.d/$repo.conf" | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu cloudmail npm                # Omarchy: omarchy pkg add cloudmail npm
 ```
 
+**macOS (Apple Silicon, macOS 15+, no `sudo`):**
+
+Download the native `Cloudmail.app` bundle (which includes the SwiftUI/AppKit client, bundled `cloudmail` CLI + `cmail` alias, macOS Keychain support, and Worker source) and verify its SHA-256 against `SHA256SUMS` before unpacking:
+
+```sh
+release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
+curl -fsSLO "$release/cloudmail-macos-arm64.tar.gz"
+curl -fsSLO "$release/SHA256SUMS"
+grep 'cloudmail-macos-arm64.tar.gz' SHA256SUMS | shasum -a 256 -c
+tar -xzf cloudmail-macos-arm64.tar.gz -C ~/Applications
+mkdir -p ~/.local/bin
+ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
+ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cmail
+```
+
+Or install via Homebrew using the release's stamped Cask (`cloudmail.rb`, template in [`packaging/homebrew/cloudmail.rb`](packaging/homebrew/cloudmail.rb)):
+
+```sh
+curl -fsSLO https://github.com/ferdousbhai/cloudmail/releases/latest/download/cloudmail.rb
+brew install --cask ./cloudmail.rb
+```
+
 **Other Linux (CLI only):** download a standalone Linux CLI release archive (`x86_64` / `aarch64`, linking only glibc and `libcurl.so.4`, with `SHA256SUMS`); keep the unpacked `worker/` directory for `cloudmail setup` (or pass `--worker-dir`). Or build via Cargo from a clone:
 
 ```sh
@@ -53,12 +75,13 @@ cargo install --locked --git https://github.com/ferdousbhai/cloudmail cloudmail
 
 ### From source
 
-Needs Rust **1.89+** (CLI) / **1.95+** (desktop app), `libcurl`, Node.js, GTK 4.16+, and WebKitGTK 6.0 (Debian 13: `apt install libcurl4-openssl-dev libgtk-4-dev libwebkitgtk-6.0-dev`):
+- **Linux**: needs Rust **1.89+** (CLI) / **1.95+** (desktop app), `libcurl`, Node.js, GTK 4.16+, and WebKitGTK 6.0 (Debian 13: `apt install libcurl4-openssl-dev libgtk-4-dev libwebkitgtk-6.0-dev`).
+- **macOS (Apple Silicon, macOS 15+)**: needs Rust **1.89+**, Xcode Command Line Tools (`swift` 6.0+), and Node.js (for `cloudmail setup`). No `sudo` required.
 
 ```sh
 git clone https://github.com/ferdousbhai/cloudmail && cd cloudmail
-./install.sh                       # installs cloudmail (cmail) to ~/.local/bin + desktop app
-# CLOUDMAIL_NO_GTK=1 ./install.sh  # CLI only
+./install.sh                       # Linux: ~/.local/bin + GTK app; macOS: ~/Applications/Cloudmail.app + ~/.local/bin
+# CLOUDMAIL_NO_GTK=1 ./install.sh  # CLI only (macOS: CLOUDMAIL_NO_APP=1)
 ```
 
 ## Get started
@@ -78,7 +101,7 @@ Invited users skip setup and run `cloudmail connect <url>` ([Share it with someo
 cloudmail setup you@a.com support@a.com:direct hello@b.com
 ```
 
-`setup` authenticates via Cloudflare browser login, deploys Worker + D1 + R2, configures Email Routing and Email Sending, and stores the API token in your Secret Service keyring.
+`setup` authenticates via Cloudflare browser login, deploys Worker + D1 + R2, configures Email Routing and Email Sending, and stores the API token in your OS keyring (Secret Service on Linux, macOS Keychain via `Security.framework` on macOS).
 
 - `:direct` skips the Screener (`support@`, `billing@`).
 - Domains not yet on Cloudflare are added with existing DNS records copied; `setup` prints the two nameservers and resumes cleanly when re-run.
@@ -239,14 +262,15 @@ CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outb
 |---|---|
 | `worker/` | Cloudflare Worker (TypeScript): inbound mail, Screener, JSON API, web PWA, OAuth 2.1 + MCP |
 | `crates/cloudmail` | `cloudmail` CLI (alias `cmail`) |
-| `crates/cloudmail-gtk` | GTK4 + WebKitGTK desktop app (`cloudmail open`), follows Omarchy theme and language |
-| `crates/cloudmail-api` | Shared Rust API client, Secret Service keyring, WebSocket push |
+| `crates/cloudmail-gtk` | Linux GTK4 + WebKitGTK desktop app (`cloudmail open`), follows Omarchy theme and language |
+| `packages/mac` | Native Apple Silicon macOS SwiftUI + AppKit app (`Cloudmail.app`), zero third-party Swift deps |
+| `crates/cloudmail-api` | Shared Rust API client, Linux Secret Service / macOS Keychain FFI, WebSocket push |
 | `docs/API.md` | HTTP API, Web client, and MCP wire reference |
 
 ## Limitations
 
 - **Custom domains only**: not for HEY ([`hey`](https://github.com/basecamp/hey-cli)), Gmail ([`gwscli`](https://developers.google.com/workspace/guides/workspace-cli)), or iCloud Mail ([`icloud`](https://github.com/ferdousbhai/icloud-for-omarchy)).
-- **Linux only** for CLI and desktop app (requires a Secret Service keyring; packaged for Arch/Omarchy x86_64 & aarch64).
+- **Linux & Apple Silicon macOS**: desktop apps and CLI target Omarchy/Linux (`x86_64` & `aarch64`, Secret Service keyring) and Apple Silicon macOS 15+ (`arm64`, macOS Keychain); no Windows build yet.
 - **No native mobile app**: use the installable [web client](#web-client), Claude's [MCP connector](#from-claudeai-and-other-apps-mcp), or `--forward-to`.
 - **Cloudflare plan & beta caps**: sending requires Workers Paid (~$5/mo, 3,000 emails/mo included, then $0.35/1,000); Email Sending caps encoded messages at 5 MiB (~3.5 MiB attachments) and 50 recipients. Receiving and `watch` push fit the free plan.
 - **No mail import**: starts from mail received after setup.
@@ -260,8 +284,8 @@ CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outb
 
 ## Security notes
 
-- **Credentials**: bearer tokens live only in Secret Service (refuses to fall back to plaintext files). All machine tokens, invites, web sessions, and MCP OAuth codes/tokens are stored on the Worker as SHA-256 hashes (only the first admin machine uses the `API_TOKEN` secret).
-- **Untrusted HTML**: desktop WebKitGTK disables JavaScript and remote loads and opens links externally; web sanitizes HTML on the Worker and renders inside a sandboxed iframe with strict CSP and remote images off by default.
+- **Credentials**: bearer tokens live only in the OS keyring (Secret Service on Linux; macOS Keychain via `Security.framework` C FFI on macOS, never passed in process argv and never falling back to plaintext files). All machine tokens, invites, web sessions, and MCP OAuth codes/tokens are stored on the Worker as SHA-256 hashes (only the first admin machine uses the `API_TOKEN` secret).
+- **Untrusted HTML**: desktop WebKit views (WebKitGTK on Linux, JS-disabled non-persistent `WKWebView` on macOS) disable JavaScript and remote loads and open links externally; web sanitizes HTML on the Worker and renders inside a sandboxed iframe with strict CSP and remote images off by default.
 - **Web auth & CSRF**: Worker verifies OIDC ID tokens directly (JWKS RS256, `iss`, `aud`, `exp`, `nonce`, PKCE, `state`), issues 24h HMAC-signed `HttpOnly; Secure; SameSite=Lax` `__Host-` cookies backed by revocable D1 sessions, sends `Clear-Site-Data: "cache", "storage"` on sign-out, keeps `/api/*` `Cache-Control: private, no-store`, and requires `x-cloudmail: web` + `Sec-Fetch-Site: same-origin` on writes.
 - **Local desktop cache**: the desktop app keeps a private `0600` SQLite cache (`$XDG_CACHE_HOME/cloudmail/cache.db`) of mailbox metadata and up to 200 recent threads (50 MiB cap) for instant startup, reading, and full-mailbox Recall search. Disable and wipe it anytime in **Settings** or `cloudmail config set local-cache false`; it also wipes automatically on `401` sign-out, account switch, or `machine remove`.
 - **MCP OAuth 2.1**: exact registered redirect URIs, zero-script consent page, PKCE S256, 2-minute single-use codes, 1h access tokens, 30d rotating refresh tokens (replay revokes the entire grant), non-admin scope, no mail deletion.

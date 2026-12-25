@@ -68,6 +68,7 @@ pub fn derive_accept_key(key: &str) -> String {
     crate::base64::encode(&crate::hash::sha1(&input))
 }
 
+#[cfg(target_os = "linux")]
 fn fill_random(buf: &mut [u8]) -> io::Result<()> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -81,6 +82,24 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
             return Err(err);
         }
         filled += n as usize;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn fill_random(buf: &mut [u8]) -> io::Result<()> {
+    // SAFETY: `arc4random_buf` fills any valid writable buffer from macOS's CSPRNG and never fails.
+    unsafe { libc::arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn fill_random(buf: &mut [u8]) -> io::Result<()> {
+    for chunk in buf.chunks_mut(256) {
+        // SAFETY: `chunk` is valid writable memory of at most 256 bytes (POSIX `getentropy` cap).
+        if unsafe { libc::getentropy(chunk.as_mut_ptr().cast(), chunk.len()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }

@@ -196,3 +196,48 @@ jobs:
         with:
           path: worker/node_modules
           key: ${{ steps.worker-cache.outputs.cache-primary-key }}
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-macos-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            check-macos-${{ runner.arch }}-
+      - name: Check Rust formatting, clippy, tests, and release CLI
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked -p cloudmail-api -p cloudmail --all-targets -- -D warnings
+          cargo test --locked -p cloudmail-api -p cloudmail
+          cargo build --release --locked -p cloudmail
+      - name: Build and test native Swift Cloudmail.app
+        working-directory: packages/mac
+        run: |
+          swift --version
+          swift build
+          swift test
+          swift build -c release
+      - name: Assemble Cloudmail.app and verify Apple Silicon Mach-O arm64 bundle
+        run: |
+          bash packages/mac/scripts/bundle-app.sh --out-dir dist/macos
+          file dist/macos/Cloudmail.app/Contents/MacOS/CloudmailApp | tee /dev/stderr | grep -q 'Mach-O 64-bit executable arm64'
+          file dist/macos/Cloudmail.app/Contents/Helpers/cloudmail | tee /dev/stderr | grep -q 'Mach-O 64-bit executable arm64'
+          dist/macos/Cloudmail.app/Contents/Helpers/cloudmail --version
+          ruby -c packaging/homebrew/cloudmail.rb
+          bash packaging/macos/test.sh
+          ls -lh dist/macos/cloudmail-macos-arm64.tar.gz dist/macos/SHA256SUMS
+          cat dist/macos/SHA256SUMS

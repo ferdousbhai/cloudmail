@@ -1044,7 +1044,7 @@ pub enum ConfigCommand {
         #[arg(long)]
         show_token: bool,
     },
-    /// Set a key in the config file
+    /// Set a key in the config file (for `api-token`, pass `-` to read the token from stdin)
     Set {
         #[arg(value_enum)]
         key: ConfigKey,

@@ -742,7 +742,11 @@ impl Cf {
 }
 
 /// Where packages install the worker source (read-only).
-const PACKAGED_WORKER_DIRS: &[&str] = &["/usr/share/cloudmail/worker", "/usr/local/share/cloudmail/worker"];
+const PACKAGED_WORKER_DIRS: &[&str] = &[
+    "/usr/share/cloudmail/worker",
+    "/usr/local/share/cloudmail/worker",
+    "/opt/homebrew/share/cloudmail/worker",
+];
 
 fn is_worker_dir(dir: &Path) -> bool {
     dir.join("cloudflare.config.ts").exists()
@@ -753,7 +757,19 @@ fn is_worker_dir(dir: &Path) -> bool {
 pub fn resolve_worker_dir(flag: Option<&Path>) -> CliResult<PathBuf> {
     let data = cloudmail_api::xdg::data_dir()
         .unwrap_or_else(|| cloudmail_api::xdg::home_dir().unwrap_or_default().join(".local/share"));
-    let packaged: Vec<&Path> = PACKAGED_WORKER_DIRS.iter().map(Path::new).collect();
+    let bundle_worker = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?;
+        // Bundled macOS Cloudmail.app/Contents/Helpers/cloudmail -> Contents/Resources/worker,
+        // or standalone release tarball (<dir>/worker).
+        let resources = dir.parent().map(|c| c.join("Resources").join("worker"));
+        let sibling = Some(dir.join("worker"));
+        [resources, sibling].into_iter().flatten().find(|p| is_worker_dir(p))
+    });
+    let mut packaged: Vec<&Path> = Vec::with_capacity(PACKAGED_WORKER_DIRS.len() + 1);
+    if let Some(ref b) = bundle_worker {
+        packaged.push(b.as_path());
+    }
+    packaged.extend(PACKAGED_WORKER_DIRS.iter().map(Path::new));
     resolve_worker_dir_in(flag, Path::new("worker"), &packaged, &data)
 }
 

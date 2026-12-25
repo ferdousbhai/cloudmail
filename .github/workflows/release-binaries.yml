@@ -1,16 +1,17 @@
 name: Release binaries
 
-# Builds the cloudmail CLI for Linux and attaches it to the GitHub release. The Arch packages and
-# the signed repositories are still built by packages.yml and signed locally by bin/release; this
-# only adds standalone CLI archives for other Linux systems. (No macOS build: the CLI keeps its
-# token in a Secret Service keyring, which macOS doesn't have.)
+# Builds standalone cloudmail CLI archives for Linux (x86_64/aarch64) and Apple Silicon macOS
+# (standalone CLI + native SwiftUI Cloudmail.app archive + stamped Homebrew Cask `cloudmail.rb` +
+# `install-macos.sh`) and attaches them to the GitHub release alongside SHA256SUMS.
+# Arch Linux packages and signed pacman repositories are built by packages.yml and signed locally
+# by bin/release.
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and attach to (e.g. v0.5.1)"
+        description: "Release tag to build and attach to (e.g. v0.16.0)"
         required: true
 
 permissions:
@@ -79,8 +80,79 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  build-macos:
+    name: aarch64-apple-darwin
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Set up R2 sccache
+        if: ${{ vars.R2_SCCACHE_BUCKET != '' }}
+        uses: ferdousbhai/setup-r2-sccache@e7442ce6f2f14b490ed3c18bee72cfed05583e56 # v1.0.0
+        with:
+          bucket: ${{ vars.R2_SCCACHE_BUCKET }}
+          endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.R2_SCCACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SCCACHE_SECRET_ACCESS_KEY }}
+
+      - name: Build CLI and native Swift Cloudmail.app
+        run: |
+          cargo build --release --locked -p cloudmail --target aarch64-apple-darwin
+          target/aarch64-apple-darwin/release/cloudmail --version
+          target/aarch64-apple-darwin/release/cloudmail agent-guide --json > /dev/null
+          (cd packages/mac && swift test && swift build -c release)
+
+      - name: Package macOS CLI, Cloudmail.app, Homebrew Cask, and macOS installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          mkdir -p dist
+
+          # 1. Standalone macOS CLI archive (matching Linux release archive layout).
+          cli_name="cloudmail-${ver}-aarch64-apple-darwin"
+          mkdir -p "dist/$cli_name/worker"
+          cp "target/aarch64-apple-darwin/release/cloudmail" "dist/$cli_name/"
+          tar -C worker -cf - --exclude=./test --exclude=./.gitignore --exclude=./node_modules . \
+            | tar -C "dist/$cli_name/worker" -xf -
+          cp LICENSE README.md "dist/$cli_name/"
+          COPYFILE_DISABLE=1 tar -C dist -czf "dist/$cli_name.tar.gz" "$cli_name"
+
+          # 2. Native Cloudmail.app bundle archive.
+          bash packages/mac/scripts/bundle-app.sh \
+            --version "$ver" \
+            --cloudmail "$PWD/target/aarch64-apple-darwin/release/cloudmail" \
+            --out-dir "$PWD/dist/macos"
+          file dist/macos/Cloudmail.app/Contents/MacOS/CloudmailApp | grep -q 'Mach-O 64-bit executable arm64'
+          file dist/macos/Cloudmail.app/Contents/Helpers/cloudmail | grep -q 'Mach-O 64-bit executable arm64'
+          cp dist/macos/cloudmail-macos-arm64.tar.gz dist/
+
+          # 3. Stamped Homebrew Cask (`cloudmail.rb`) + macOS release installer (`install-macos.sh`).
+          app_sha="$(awk '{print $1; exit}' dist/macos/SHA256SUMS)"
+          sed -e "s/^  version \".*\"/  version \"${ver}\"/" \
+              -e "s/^  sha256 \".*\"/  sha256 \"${app_sha}\"/" \
+              packaging/homebrew/cloudmail.rb > dist/cloudmail.rb
+          ruby -c dist/cloudmail.rb
+          cp packaging/macos/install.sh dist/install-macos.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: aarch64-apple-darwin
+          path: |
+            dist/cloudmail-*.tar.gz
+            dist/cloudmail.rb
+            dist/install-macos.sh
+          if-no-files-found: error
+
   attach:
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -98,4 +170,4 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS dist/cloudmail.rb dist/install-macos.sh --clobber --repo "$GITHUB_REPOSITORY"

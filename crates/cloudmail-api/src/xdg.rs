@@ -1,4 +1,4 @@
-//! XDG base and user directories on Linux without external crates.
+//! XDG base and user directories on Unix (Linux and macOS) without external crates.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

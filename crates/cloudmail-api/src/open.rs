@@ -97,9 +97,36 @@ impl Link {
     }
 }
 
+/// The OS launcher command for external URLs and files: `open` on macOS, `xdg-open` on Linux.
+pub const fn system_open_command() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "open"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "xdg-open"
+    }
+}
+
+/// Command and arguments to hand an external URL or file to the OS handler.
+pub fn system_open_args(target: &str) -> (&'static str, Vec<String>) {
+    (system_open_command(), vec![target.to_string()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_open_uses_platform_launcher() {
+        let (cmd, args) = system_open_args("https://example.com");
+        #[cfg(target_os = "macos")]
+        assert_eq!(cmd, "open");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(cmd, "xdg-open");
+        assert_eq!(args, ["https://example.com"]);
+    }
 
     #[test]
     fn an_argument_is_told_by_its_shape() {

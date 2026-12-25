@@ -316,9 +316,21 @@ pub fn machine_name() -> String {
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .chain(std::env::var("HOSTNAME").ok())
+        .chain(posix_hostname())
         .map(|s| s.trim().to_string())
         .find(|s| !s.is_empty())
         .unwrap_or_default()
+}
+
+fn posix_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is valid writable memory of length `buf.len()`.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = std::str::from_utf8(&buf[..len]).ok()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The API token kept in the keyring, if any.

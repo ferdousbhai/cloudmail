@@ -687,11 +687,21 @@ pub fn config_cmd(cmd: ConfigCommand) -> CliResult {
                     let _ = config::wipe_local_cache();
                 }
                 ConfigKey::ApiToken => {
-                    cloudmail_api::keyring::set(
-                        cloudmail_api::keyring::API_TOKEN,
-                        "Cloudmail API token",
-                        value.trim(),
-                    )?;
+                    let token = if value == "-" {
+                        let stdin_val = crate::mail::read_stdin()?;
+                        let trimmed = stdin_val.trim().to_string();
+                        if trimmed.is_empty() {
+                            return Err(CliError::usage("no API token on stdin")
+                                .hint("pipe the token on stdin, e.g. `cloudmail config set api-token - < token.txt`"));
+                        }
+                        trimmed
+                    } else {
+                        value.trim().to_string()
+                    };
+                    if token.is_empty() {
+                        return Err(CliError::usage("api_token cannot be empty"));
+                    }
+                    cloudmail_api::keyring::set(cloudmail_api::keyring::API_TOKEN, "Cloudmail API token", &token)?;
                     let _ = config::wipe_local_cache();
                     return Ok(
                         Response::new(json!({ "kept_in": "keyring" }), "Updated the API token in the keyring")

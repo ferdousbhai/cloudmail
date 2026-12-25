@@ -1,17 +1,55 @@
 #!/usr/bin/env bash
-# Builds cloudmail (CLI) and its desktop app and installs them for the current user: `cloudmail` in ~/.local/bin,
-# the app under ~/.local/lib/cloudmail (`cloudmail open` starts it), and `cloudmail.desktop` for the app launcher.
+# Builds cloudmail (CLI) and its desktop app from a checkout and installs them for the current user:
+# - Linux: `cloudmail` in ~/.local/bin, `cloudmail-gtk` under ~/.local/lib/cloudmail (`cloudmail open` starts it),
+#   and `cloudmail.desktop` for the app launcher.
+# - macOS (Apple Silicon): `cloudmail` in ~/.local/bin and native Swift `Cloudmail.app` in ~/Applications (no sudo).
 #
-# To make Cloudmail open mailto: links afterwards:
+# To make Cloudmail open mailto: links on Linux afterwards:
 #   xdg-mime default cloudmail.desktop x-scheme-handler/mailto
 #
-# Set CLOUDMAIL_NO_GTK=1 to install only the CLI (no GTK4/WebKitGTK needed),
+# Set CLOUDMAIL_NO_GTK=1 (or CLOUDMAIL_NO_APP=1 on macOS) to install only the CLI,
 # CLOUDMAIL_NO_ALIAS=1 to skip the short `cmail` alias, CLOUDMAIL_NO_INIT=1 to skip `cloudmail init`.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 BIN="${CLOUDMAIL_BIN_DIR:-$HOME/.local/bin}"
 SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  cargo build --release --locked -p cloudmail
+  mkdir -p "$BIN"
+
+  if [[ "${CLOUDMAIL_NO_APP:-}" == 1 || "${CLOUDMAIL_NO_GTK:-}" == 1 ]]; then
+    install -m 755 target/release/cloudmail "$BIN/cloudmail"
+    app_note=""
+  else
+    APP_DIR="${CLOUDMAIL_APP_DIR:-$HOME/Applications}"
+    (cd packages/mac && swift build -c release)
+    bash packages/mac/scripts/bundle-app.sh \
+      --no-archive \
+      --out-dir "$APP_DIR" \
+      --cloudmail "$PWD/target/release/cloudmail"
+    ln -sfn "$APP_DIR/Cloudmail.app/Contents/Helpers/cloudmail" "$BIN/cloudmail"
+    app_note=" + $APP_DIR/Cloudmail.app (launch with: cloudmail open)"
+  fi
+
+  if [[ "${CLOUDMAIL_NO_ALIAS:-}" != 1 ]]; then
+    if [[ ! -e "$BIN/cmail" || -L "$BIN/cmail" ]]; then
+      ln -sfn "$BIN/cloudmail" "$BIN/cmail"
+    else
+      echo "Skipped the cmail alias: $BIN/cmail already exists and isn't ours" >&2
+    fi
+  fi
+
+  echo "Installed to $BIN: cloudmail${app_note}"
+  case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: $BIN is not on your PATH." ;; esac
+  if [[ -z "${CLOUDMAIL_NO_INIT:-}" && -t 0 && -t 1 ]]; then
+    "$BIN/cloudmail" init || true
+  else
+    echo "Next: \`cloudmail init\` (asks what to set up; agents: \`cloudmail init --json\`)."
+  fi
+  exit 0
+fi
 
 if [[ "${CLOUDMAIL_NO_GTK:-}" == 1 ]]; then
   cargo build --release -p cloudmail
