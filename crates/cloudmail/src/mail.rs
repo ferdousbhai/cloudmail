@@ -72,9 +72,7 @@ pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> CliResult {
         Folder::Sent => "Sent",
         f => f.as_str(),
     };
-    let summary = format!("{} in {where_}", plural(threads.len(), "thread"));
-    let mut crumbs = thread_crumbs();
-    if full_page && let Some(before) = oldest {
+    let next_cmd = if full_page && let Some(before) = oldest {
         let mut next = format!(
             "cloudmail threads list --folder {} --before {before} --limit {}",
             folder.as_str(),
@@ -86,7 +84,24 @@ pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> CliResult {
         if let Some(since) = a.since {
             next.push_str(&format!(" --since {since}"));
         }
-        crumbs.push(crumb("more", &next, "Next page"));
+        Some(next)
+    } else {
+        None
+    };
+    let summary = if threads.is_empty() && a.unread {
+        format!("0 unread threads in {where_}")
+    } else if next_cmd.is_some() {
+        format!(
+            "{} in {where_} (limit {}; more available)",
+            plural(threads.len(), "thread"),
+            a.limit
+        )
+    } else {
+        format!("{} in {where_}", plural(threads.len(), "thread"))
+    };
+    let mut crumbs = thread_crumbs();
+    if let Some(next) = &next_cmd {
+        crumbs.push(crumb("more", next, "Next page"));
     }
     if folder == Folder::Screener {
         crumbs.insert(
@@ -100,10 +115,41 @@ pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> CliResult {
         _ => Response::from_value(serde_json::Value::Null, summary),
     }
     .crumbs(crumbs)
-    .meta("folder", folder.as_str());
+    .meta("folder", folder.as_str())
+    .meta("limit", a.limit);
+    if full_page && let Some(before) = oldest {
+        resp = resp.meta("has_more", true).meta("next_before", before);
+    }
+    let empty_text = if a.unread {
+        format!("No unread threads in {where_} (0).")
+    } else {
+        format!("No threads in {where_} (0).")
+    };
     match ctx.mode {
-        Mode::Human => resp = resp.human(render::threads(&threads, folder == Folder::All)),
-        Mode::Markdown => resp = resp.markdown(render::threads_markdown(&threads)),
+        Mode::Human => {
+            let human = if threads.is_empty() {
+                empty_text
+            } else {
+                let mut out = render::threads(&threads, folder == Folder::All);
+                if let Some(next) = &next_cmd {
+                    out.push_str(&format!(
+                        "\nShowing {} (limit {}, more available). Next: {next}",
+                        threads.len(),
+                        a.limit
+                    ));
+                }
+                out
+            };
+            resp = resp.human(human);
+        }
+        Mode::Markdown => {
+            let md = if threads.is_empty() {
+                empty_text
+            } else {
+                render::threads_markdown(&threads)
+            };
+            resp = resp.markdown(md);
+        }
         Mode::Ids | Mode::Count => resp = resp.ids(threads.into_iter().map(|t| t.id).collect()),
         Mode::Json | Mode::Quiet => {}
     }
@@ -137,12 +183,12 @@ fn search_query(a: &SearchArgs, now_ms: i64) -> CliResult<(SearchQuery, String)>
     if let Some(range) = &q.date {
         (q.since, q.before) = cloudmail_api::search::date_range(range, now_ms).ok_or_else(|| {
             CliError::usage(format!("--date {range} is not a date range"))
-                .hint("one of last_7_days, last_30_days, last_90_days, or a year such as 2025")
+                .hint("Try: --date last_7_days, last_30_days, last_90_days, or a year such as 2025")
         })?;
     }
     if q.words.is_empty() && !q.is_refined() {
         return Err(CliError::usage("nothing to search for").hint(
-            "give words, or a refinement: --from, --to, --subject, --exact, --any, --none, --date, --in, --attachment, --starred, --label",
+            "Try: cloudmail search <words>, or a filter: --from, --to, --subject, --exact, --any, --none, --date, --in, --attachment, --starred, --label",
         ));
     }
     let mut said = Vec::new();
@@ -177,20 +223,104 @@ fn search_query(a: &SearchArgs, now_ms: i64) -> CliResult<(SearchQuery, String)>
     Ok((q, said.join(", ")))
 }
 
+fn search_more_cmd(a: &SearchArgs, next_limit: u32) -> String {
+    let mut cmd = String::from("cloudmail search");
+    for w in &a.query {
+        cmd.push(' ');
+        cmd.push_str(&output::shell_arg(w));
+    }
+    for (flag, val) in [
+        ("--from", &a.from),
+        ("--to", &a.to),
+        ("--subject", &a.subject),
+        ("--exact", &a.exact),
+        ("--any", &a.any),
+        ("--none", &a.none),
+        ("--date", &a.date),
+        ("--label", &a.label),
+    ] {
+        if let Some(v) = val {
+            cmd.push_str(&format!(" {flag} {}", output::shell_arg(v)));
+        }
+    }
+    if let Some(s) = a.since {
+        cmd.push_str(&format!(" --since {s}"));
+    }
+    if let Some(b) = a.before {
+        cmd.push_str(&format!(" --before {b}"));
+    }
+    if let Some(f) = a.folder {
+        cmd.push_str(&format!(" --in {}", f.as_str()));
+    }
+    if let Some(k) = a.attachment {
+        cmd.push_str(&format!(" --attachment {}", k.kind().as_str()));
+    }
+    if a.starred {
+        cmd.push_str(" --starred");
+    }
+    cmd.push_str(&format!(" --limit {next_limit}"));
+    cmd
+}
+
 pub fn search(ctx: &Ctx, a: &SearchArgs) -> CliResult {
     let (q, said) = search_query(a, cloudmail_api::search::now_ms())?;
     let threads = ctx.client()?.search_threads(&q)?;
-    let summary = format!("{} matching {said}", plural(threads.len(), "thread"));
+    let full_page = threads.len() as u32 >= a.limit.max(1);
+    let summary = if full_page {
+        format!(
+            "{} matching {said} (limit {}; more may exist)",
+            plural(threads.len(), "thread"),
+            a.limit
+        )
+    } else {
+        format!("{} matching {said}", plural(threads.len(), "thread"))
+    };
+    let mut crumbs = thread_crumbs();
+    let next_limit = a.limit.saturating_mul(2).clamp(a.limit.saturating_add(1), 200);
+    if full_page {
+        crumbs.push(crumb(
+            "more",
+            &search_more_cmd(a, next_limit),
+            "Fetch more matching threads (or narrow with --from/--date/--in)",
+        ));
+    }
     crate::sources::say(crate::sources::How::Listed, &threads);
     let mut r = match ctx.mode {
         Mode::Json | Mode::Quiet => Response::new(&threads, summary),
         _ => Response::from_value(serde_json::Value::Null, summary),
     }
-    .crumbs(thread_crumbs())
-    .meta("query", &q.words);
+    .crumbs(crumbs)
+    .meta("query", &q.words)
+    .meta("limit", a.limit);
+    if full_page {
+        r = r.meta("has_more", true);
+    }
+    let empty_text = format!("No matching threads (0) for {said}.");
     match ctx.mode {
-        Mode::Human => r = r.human(render::threads(&threads, true)),
-        Mode::Markdown => r = r.markdown(render::threads_markdown(&threads)),
+        Mode::Human => {
+            let human = if threads.is_empty() {
+                empty_text
+            } else {
+                let mut out = render::threads(&threads, true);
+                if full_page {
+                    out.push_str(&format!(
+                        "\nShowing {} (limit {}, more may exist). Narrow with --from/--date/--in or pass --limit {next_limit}.",
+                        threads.len(),
+                        a.limit
+                    ));
+                }
+                out
+            };
+            r = r.human(human);
+        }
+        Mode::Markdown => {
+            let md = if threads.is_empty() {
+                empty_text
+            } else {
+                render::threads_markdown(&threads)
+            };
+            r = r.markdown(md);
+        }
         Mode::Ids | Mode::Count => r = r.ids(threads.into_iter().map(|t| t.id).collect()),
         Mode::Json | Mode::Quiet => {}
     }
@@ -212,7 +342,7 @@ pub fn thread(ctx: &Ctx, cmd: ThreadCommand) -> CliResult {
             let mut detail = client.thread(&id).map_err(missing(
                 "thread",
                 &id,
-                "list threads with `cloudmail inbox` or `cloudmail search <words>`",
+                "Try: cloudmail inbox (or `cloudmail search <words>`)",
             ))?;
             if mark_read && detail.thread.unread {
                 client.set_unread(&id, false)?;
@@ -302,7 +432,16 @@ pub fn thread(ctx: &Ctx, cmd: ThreadCommand) -> CliResult {
         ThreadCommand::Unstar { ids } => each(&ids, "unstarred", |id| client.star_thread(id, false)),
         // Threads are deleted for good, so that asks first.
         ThreadCommand::Delete { ids, yes } => {
-            confirm(yes, &format!("Permanently delete {}?", plural(ids.len(), "thread")))?;
+            confirm_with(
+                ctx,
+                yes,
+                &format!("Permanently delete {}?", plural(ids.len(), "thread")),
+                "Nothing was deleted.",
+                &format!(
+                    "Try: re-run with --yes after owner confirmation: cloudmail thread delete {} --yes",
+                    shell_join(&ids)
+                ),
+            )?;
             each(&ids, "deleted", |id| client.delete_thread(id))
         }
     }
@@ -348,40 +487,52 @@ pub(crate) fn each_item(
     Err(err)
 }
 
-pub fn confirm(yes: bool, question: &str) -> CliResult<()> {
+pub(crate) fn shell_join(args: &[String]) -> String {
+    args.iter().map(|a| output::shell_arg(a)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn confirm_with(ctx: &Ctx, yes: bool, question: &str, nothing_done: &str, try_hint: &str) -> CliResult<()> {
     if yes {
         return Ok(());
     }
-    if !(output::stdin_is_tty() && output::stdout_is_tty()) {
+    if !ctx.interactive() {
         return Err(CliError::new(
             "confirmation_required",
             Kind::Usage,
-            "refusing to do this without confirmation",
+            format!("{nothing_done} Confirmation is required."),
         )
-        .hint("add --yes"));
+        .hint(try_hint));
     }
     if output::ask_yes(question)? {
         Ok(())
     } else {
-        Err(CliError::cancelled("cancelled"))
+        Err(CliError::cancelled(format!("cancelled; {nothing_done}")))
     }
 }
 
-pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>) -> CliResult {
+pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>, default_limit: u32) -> CliResult {
     let client = ctx.client()?;
-    match cmd.unwrap_or(ScreenerCommand::List) {
-        ScreenerCommand::List => {
-            let senders = client.screener()?;
-            let summary = if senders.is_empty() {
-                "The Screener is empty".to_string()
-            } else {
-                format!("{} waiting in the Screener", plural(senders.len(), "sender"))
-            };
-            let mut resp = match ctx.mode {
-                Mode::Json | Mode::Quiet => Response::new(&senders, summary),
-                _ => Response::from_value(serde_json::Value::Null, summary),
+    match cmd.unwrap_or(ScreenerCommand::List { limit: None }) {
+        ScreenerCommand::List { limit } => {
+            let limit = limit.unwrap_or(default_limit).max(1);
+            let mut senders = client.screener()?;
+            let total = senders.len();
+            let truncated = total > limit as usize;
+            if truncated {
+                senders.truncate(limit as usize);
             }
-            .crumbs(vec![
+            let summary = if total == 0 {
+                "No senders waiting in the Screener (0).".to_string()
+            } else if truncated {
+                format!(
+                    "{} waiting in the Screener (showing {} of {total})",
+                    plural(total, "sender"),
+                    senders.len()
+                )
+            } else {
+                format!("{} waiting in the Screener", plural(total, "sender"))
+            };
+            let mut crumbs = vec![
                 crumb(
                     "approve",
                     "cloudmail screener approve <email>",
@@ -393,9 +544,40 @@ pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>) -> CliResult {
                     "cloudmail threads list --folder screener",
                     "See the waiting threads",
                 ),
-            ]);
+            ];
+            if truncated {
+                crumbs.push(crumb(
+                    "more",
+                    &format!("cloudmail screener --limit {total}"),
+                    "Show all waiting senders",
+                ));
+            }
+            let mut resp = match ctx.mode {
+                Mode::Json | Mode::Quiet => Response::new(&senders, summary),
+                _ => Response::from_value(serde_json::Value::Null, summary),
+            }
+            .crumbs(crumbs)
+            .meta("total", total)
+            .meta("limit", limit);
+            if truncated {
+                resp = resp.meta("truncated", true);
+            }
             match ctx.mode {
-                Mode::Human | Mode::Markdown => resp = resp.human(render::screener(&senders)),
+                Mode::Human | Mode::Markdown => {
+                    let human = if senders.is_empty() {
+                        "No senders waiting (0).".to_string()
+                    } else {
+                        let mut out = render::screener(&senders);
+                        if truncated {
+                            out.push_str(&format!(
+                                "\nShowing {} of {total} senders. Next: cloudmail screener --limit {total}",
+                                senders.len()
+                            ));
+                        }
+                        out
+                    };
+                    resp = resp.human(human);
+                }
                 Mode::Ids | Mode::Count => resp = resp.ids(senders.into_iter().map(|s| s.email).collect()),
                 Mode::Json | Mode::Quiet => {}
             }
@@ -409,7 +591,8 @@ pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>) -> CliResult {
 fn decide(client: &Client, emails: &[String], status: &str) -> CliResult {
     // Check every address before deciding any, so a typo late in the list changes nothing.
     if let Some(bad) = emails.iter().find(|e| !bare_email(e).contains('@')) {
-        return Err(CliError::usage(format!("not an email address: {bad}")));
+        return Err(CliError::usage(format!("not an email address: {bad}"))
+            .hint("Try: cloudmail screener (to see waiting sender email addresses)"));
     }
     let mut results = Vec::new();
     let mut done = Vec::new();
@@ -460,14 +643,63 @@ pub fn senders(ctx: &Ctx, a: &SendersArgs) -> CliResult {
             .as_ref()
             .is_none_or(|q| d.email.to_lowercase().contains(q.as_str()) || d.name.to_lowercase().contains(q.as_str()))
     });
-    let count = |s: &str| list.iter().filter(|d| d.status == s).count();
-    let summary = format!("{} approved, {} blocked", count("approved"), count("blocked"));
+    let approved_total = list.iter().filter(|d| d.status == "approved").count();
+    let blocked_total = list.iter().filter(|d| d.status == "blocked").count();
+    let total = list.len();
+    let limit = a.limit.max(1);
+    let truncated = total > limit as usize;
+    if truncated {
+        list.truncate(limit as usize);
+    }
+    let more_cmd = if truncated {
+        let mut cmd = String::from("cloudmail senders");
+        if let Some(status) = a.status {
+            cmd.push_str(&format!(" --status {}", status.as_str()));
+        }
+        if let Some(s) = &a.search {
+            cmd.push_str(&format!(" --search {}", output::shell_arg(s)));
+        }
+        cmd.push_str(&format!(" --limit {total}"));
+        Some(cmd)
+    } else {
+        None
+    };
+    let summary = if truncated {
+        format!(
+            "{approved_total} approved, {blocked_total} blocked (showing {} of {total})",
+            list.len()
+        )
+    } else {
+        format!("{approved_total} approved, {blocked_total} blocked")
+    };
     let mut resp = match ctx.mode {
         Mode::Json | Mode::Quiet => Response::new(&list, summary),
         _ => Response::from_value(serde_json::Value::Null, summary),
-    };
+    }
+    .meta("total", total)
+    .meta("limit", limit);
+    if let Some(cmd) = &more_cmd {
+        resp = resp
+            .meta("truncated", true)
+            .crumbs(vec![crumb("more", cmd, "Show all matching senders")]);
+    }
     match ctx.mode {
-        Mode::Human | Mode::Markdown => resp = resp.human(render::decided(&list)),
+        Mode::Human | Mode::Markdown => {
+            let human = if list.is_empty() {
+                if a.search.is_some() || a.status.is_some() {
+                    "No matching senders (0).".to_string()
+                } else {
+                    "No senders decided yet (0).".to_string()
+                }
+            } else {
+                let mut out = render::decided(&list);
+                if let Some(cmd) = &more_cmd {
+                    out.push_str(&format!("\nShowing {} of {total} senders. Next: {cmd}", list.len()));
+                }
+                out
+            };
+            resp = resp.human(human);
+        }
         Mode::Ids | Mode::Count => resp = resp.ids(list.into_iter().map(|d| d.email).collect()),
         Mode::Json | Mode::Quiet => {}
     }
@@ -507,8 +739,8 @@ fn edit(template: &str) -> CliResult<String> {
     Ok(text)
 }
 
-/// Body from -m, --message-file, piped stdin, or $EDITOR on a terminal (in that order).
-pub(crate) fn body(b: &BodyArgs, template: &str) -> CliResult<(String, bool)> {
+/// Body from -m, --message-file, piped stdin, or $EDITOR on an interactive terminal (in that order).
+pub(crate) fn body(interactive: bool, b: &BodyArgs, template: &str) -> CliResult<(String, bool)> {
     let text = match (&b.message, &b.message_file) {
         (Some(m), _) if m == "-" => read_stdin()?,
         (Some(m), _) => return Ok((m.clone(), false)),
@@ -517,10 +749,10 @@ pub(crate) fn body(b: &BodyArgs, template: &str) -> CliResult<(String, bool)> {
             std::fs::read_to_string(p).map_err(|e| CliError::generic(format!("could not read {}: {e}", p.display())))?
         }
         (None, None) if !output::stdin_is_tty() => read_stdin()?,
-        (None, None) if output::stdout_is_tty() => return edit(template).map(|t| (t, true)),
+        (None, None) if interactive => return edit(template).map(|t| (t, true)),
         (None, None) => {
             return Err(CliError::usage("no message body")
-                .hint("pass -m <text>, --message-file <path>, or pipe the body on stdin"));
+                .hint("Try: pass -m \"<text>\", --message-file <path>, or pipe the body on stdin"));
         }
     };
     Ok((text, false))
@@ -640,12 +872,13 @@ fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> CliResult {
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> CliResult {
     let to = addresses(&a.to);
     if to.is_empty() {
-        return Err(CliError::usage("--to needs at least one address"));
+        return Err(CliError::usage("--to needs at least one address").hint("Try: pass --to recipient@example.com"));
     }
     let files = attachments(&a.attach)?;
-    let (text, _) = body(&a.body, "")?;
+    let (text, _) = body(ctx.interactive(), &a.body, "")?;
     if text.trim().is_empty() {
-        return Err(CliError::usage("the message body is empty; nothing sent"));
+        return Err(CliError::usage("the message body is empty; nothing sent")
+            .hint("Try: pass -m \"<text>\", --message-file <path>, or pipe the body on stdin"));
     }
     let req = SendRequest {
         from: a.from.clone(),
@@ -717,7 +950,13 @@ pub fn reply(ctx: &Ctx, a: &ReplyArgs) -> CliResult {
         from: a.from.as_deref(),
         no_quote: a.no_quote,
     };
-    let mut req = reply_request(ctx.client()?, &wanted, &a.body, "the reply is empty; nothing sent")?;
+    let mut req = reply_request(
+        ctx.client()?,
+        ctx.interactive(),
+        &wanted,
+        &a.body,
+        "the reply is empty; nothing sent",
+    )?;
     req.attachments = files;
     send_or_preview(ctx, req, a.dry_run)
 }
@@ -731,13 +970,18 @@ pub(crate) struct ReplyTo<'a> {
 }
 
 /// A reply to a thread's latest incoming message, with its text: addressed, quoted and threaded.
-pub(crate) fn reply_request(client: &Client, a: &ReplyTo, text: &BodyArgs, empty: &str) -> CliResult<SendRequest> {
+pub(crate) fn reply_request(
+    client: &Client,
+    interactive: bool,
+    a: &ReplyTo,
+    text: &BodyArgs,
+    empty: &str,
+) -> CliResult<SendRequest> {
     let (detail, ids) = std::thread::scope(|s| {
         let ids = s.spawn(|| client.identities());
-        let detail =
-            client
-                .thread(a.thread_id)
-                .map_err(missing("thread", a.thread_id, "list threads with `cloudmail inbox`"));
+        let detail = client
+            .thread(a.thread_id)
+            .map_err(missing("thread", a.thread_id, "Try: cloudmail inbox"));
         let ids = ids
             .join()
             .unwrap_or_else(|_| Err(cloudmail_api::Error::new(ErrorKind::Network, "worker thread panicked")))
@@ -749,7 +993,7 @@ pub(crate) fn reply_request(client: &Client, a: &ReplyTo, text: &BodyArgs, empty
     if let Some(f) = a.from
         && !own.contains(&bare_email(f))
     {
-        return Err(CliError::usage(format!("{f} is not one of your mailboxes")).hint("see `cloudmail mailbox list`"));
+        return Err(CliError::usage(format!("{f} is not one of your mailboxes")).hint("Try: cloudmail mailbox list"));
     }
     let default_from = default.as_ref().map(|d| d.email.as_str());
     let (mut req, quoted) = build_reply(&detail, &own, default_from, a.all, a.from)?;
@@ -758,9 +1002,11 @@ pub(crate) fn reply_request(client: &Client, a: &ReplyTo, text: &BodyArgs, empty
     } else {
         format!("\n{quoted}")
     };
-    let (text, edited) = body(text, &template)?;
+    let (text, edited) = body(interactive, text, &template)?;
     if text.trim().is_empty() || (edited && text.trim() == template.trim()) {
-        return Err(CliError::usage(empty));
+        return Err(
+            CliError::usage(empty).hint("Try: pass -m \"<text>\", --message-file <path>, or pipe the body on stdin")
+        );
     }
     req.text = if edited || a.no_quote {
         text
@@ -776,29 +1022,30 @@ pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> CliResult {
     let client = ctx.client()?;
     match cmd {
         AttachmentCommand::List { thread_id } => {
-            let detail = client.thread(&thread_id).map_err(missing(
-                "thread",
-                &thread_id,
-                "list threads with `cloudmail inbox`",
-            ))?;
+            let detail = client
+                .thread(&thread_id)
+                .map_err(missing("thread", &thread_id, "Try: cloudmail inbox"))?;
             let atts: Vec<_> = detail
                 .messages
                 .iter()
                 .flat_map(|m| m.attachments.iter().filter(|a| !a.inline).map(move |a| (m, a)))
                 .collect();
-            let human = atts
-                .iter()
-                .map(|(_, a)| {
-                    render::clean_line(&format!(
-                        "{}  {}  {}  {}",
-                        a.id,
-                        a.filename,
-                        a.mime_type,
-                        human_size(a.size)
-                    ))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let human = if atts.is_empty() {
+                format!("No attachments in {} (0).", render::clean_line(&detail.thread.subject))
+            } else {
+                atts.iter()
+                    .map(|(_, a)| {
+                        render::clean_line(&format!(
+                            "{}  {}  {}  {}",
+                            a.id,
+                            a.filename,
+                            a.mime_type,
+                            human_size(a.size)
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             let ids = atts.iter().map(|(_, a)| a.id.clone()).collect::<Vec<_>>();
             let summary = render::clean(&format!(
                 "{} in {}",
@@ -819,7 +1066,7 @@ pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> CliResult {
             let dl = client.download_attachment(&id).map_err(missing(
                 "attachment",
                 &id,
-                "list them with `cloudmail attachment list <thread-id>`",
+                "Try: cloudmail attachment list <thread-id>",
             ))?;
             let name = safe_attachment_name(dl.filename.as_deref(), &id);
             let size = dl.bytes.len();
@@ -878,7 +1125,7 @@ pub fn raw(ctx: &Ctx, a: &RawArgs) -> CliResult {
     let bytes = ctx.client()?.raw_message(&a.id).map_err(missing(
         "raw message",
         &a.id,
-        "message IDs (m_…) are in `cloudmail thread read <id> --json`; sent messages have no raw copy",
+        "Try: cloudmail thread read <id> --json (message IDs are m_…; sent messages have no raw copy)",
     ))?;
     match &a.output {
         Some(p) if p.as_os_str() != "-" => {

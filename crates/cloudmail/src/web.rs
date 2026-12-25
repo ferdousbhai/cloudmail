@@ -440,17 +440,20 @@ fn cloudflare(ctx: &Ctx, client_id: &str, user_id: Option<&str>, cf: &CfArgs) ->
     .human(human))
 }
 
-/// The Google client's secret, from stdin: asked for without echo at a terminal, else read whole. Never in argv.
-fn read_secret() -> CliResult<String> {
-    let secret = if output::stdin_is_tty() {
+/// The Google client's secret, from stdin: asked for without echo at an interactive terminal, else read whole. Never in argv.
+fn read_secret(interactive: bool) -> CliResult<String> {
+    let secret = if !output::stdin_is_tty() {
+        crate::mail::read_stdin()?
+    } else if interactive {
         output::prompt_hidden("Google client secret:")?
     } else {
-        crate::mail::read_stdin()?
+        return Err(CliError::usage("no client secret on stdin")
+            .hint("Try: pipe the secret on stdin, e.g. `cloudmail web google --client-id <ID> < secret.txt`"));
     };
     let secret = secret.trim().to_string();
     if secret.is_empty() {
         return Err(CliError::usage("no client secret on stdin")
-            .hint("e.g. `cloudmail web google --client-id <ID> < secret.txt`, or type it when asked"));
+            .hint("Try: pipe the secret on stdin, e.g. `cloudmail web google --client-id <ID> < secret.txt`"));
     }
     Ok(secret)
 }
@@ -500,7 +503,11 @@ fn google(ctx: &Ctx, client_id: Option<&str>, cf: &CfArgs) -> CliResult {
 
     let client_id = checked_id(client_id, "an OAuth client ID")?;
     // The secret first, then the client: sign-in works only once both are there.
-    let secret = if cf.dry_run { String::new() } else { read_secret()? };
+    let secret = if cf.dry_run {
+        String::new()
+    } else {
+        read_secret(ctx.interactive())?
+    };
     w.set_secret(
         &format!("set the {GOOGLE_SECRET} secret"),
         &worker,

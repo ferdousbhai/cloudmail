@@ -4030,3 +4030,306 @@ fn send_draft_file_validates_previews_dispatches_and_cleans_up() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ---------- Ghost E2B empathy: self-healing errors, bounded lists, explicit empty states, ANSI-free ----------
+
+#[test]
+fn self_healing_cli_errors_in_machine_and_human_modes() {
+    let m = mock(default_handler);
+
+    // Unknown verbs, nested verbs, missing subcommands, and unknown flags give runnable `Try:` hints in BOTH modes.
+    let cases: &[(&[&str], &str)] = &[
+        (&["list"], "Try: cloudmail inbox"),
+        (&["messages"], "Try: cloudmail inbox"),
+        (&["mail"], "Try: cloudmail inbox"),
+        (&["read", "t_1"], "Try: cloudmail thread read t_1"),
+        (&["show", "d_7"], "Try: cloudmail draft show d_7"),
+        (&["delete", "t_1"], "Try: cloudmail thread delete t_1 --yes"),
+        (&["threads"], "Try: cloudmail threads list --folder inbox"),
+        (&["thread"], "Try: cloudmail thread read <id>"),
+        (&["draft", "add", "--to", "a@b.com"], "Try: cloudmail draft create"),
+        (&["screener", "allow", "a@b.com"], "Try: cloudmail screener approve"),
+        (&["inbox", "--mailbox", "work"], "Try: cloudmail inbox --help"),
+        (&["search", "--revenue", "100"], "not supported on `cloudmail search`"),
+        (&["search", "--revenue", "100"], "Try: cloudmail search --help"),
+        (&["search", "--form", "alice@x.com"], "Did you mean `--from`?"),
+    ];
+
+    for (args, expected_hint) in cases {
+        // Machine (piped JSON) mode
+        let o = cloudmail(&m, args, None);
+        assert_fails!(o, "usage", "{args:?}");
+        let v = json_out(&o);
+        let hint = v["error"]["hint"].as_str().unwrap_or("");
+        assert!(
+            hint.contains(expected_hint),
+            "machine {args:?}: expected {expected_hint:?} in {hint:?}"
+        );
+        assert!(!String::from_utf8_lossy(&o.stderr).contains('\x1b'), "{args:?}");
+
+        // Human (--styled) mode: plain stderr with error: and hint: Try:, zero stdout, zero ANSI.
+        let mut styled_args = args.to_vec();
+        styled_args.push("--styled");
+        let o = cloudmail(&m, &styled_args, None);
+        assert_eq!(o.status.code(), Some(1), "styled {args:?}");
+        assert!(o.stdout.is_empty(), "styled {args:?}");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(stderr.starts_with("error: "), "styled {args:?}: {stderr}");
+        assert!(
+            stderr.contains("hint: ") && stderr.contains(expected_hint),
+            "styled {args:?}: expected {expected_hint:?} in {stderr}"
+        );
+        assert!(!stderr.contains('\x1b'), "styled {args:?} leaked ANSI: {stderr:?}");
+    }
+
+    // Safe read-only forgiveness: `thread show` and `draft read` work without polluting `--help` or `commands --json`.
+    let o = cloudmail(&m, &["thread", "show", "t_1"], None);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json_out(&o)["data"]["thread"]["id"], "t_1");
+
+    let cmds = json_out(&cloudmail(&m, &["commands"], None));
+    let names: Vec<&str> = cmds["data"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["command"].as_str())
+        .collect();
+    assert!(!names.contains(&"cloudmail thread show"));
+    assert!(!names.contains(&"cloudmail draft read"));
+}
+
+#[test]
+fn confirmation_errors_plainly_state_nothing_changed_with_try_hint() {
+    let m = mock(drafts_worker());
+    let o = cloudmail(&m, &["thread", "delete", "t_1"], None);
+    assert_fails!(o, "usage");
+    let v = json_out(&o);
+    assert_eq!(v["error"]["code"], "confirmation_required");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("Nothing was deleted."),
+        "{v}"
+    );
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Try: re-run with --yes after owner confirmation: cloudmail thread delete t_1 --yes"),
+        "{v}"
+    );
+
+    let o = cloudmail(&m, &["draft", "delete", "d_1"], None);
+    assert_fails!(o, "usage");
+    let v = json_out(&o);
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("Nothing was deleted."),
+        "{v}"
+    );
+    assert!(
+        v["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("cloudmail draft delete d_1 --yes"),
+        "{v}"
+    );
+
+    // `send` without `--yes` states nothing was sent/changed and suggests both `--dry-run` and `--yes`.
+    let root = temp_home("confirm-send");
+    let draft = root.join("draft.md");
+    std::fs::write(&draft, "---\nto: a@b.com\nsubject: Hi\n---\nHello\n").unwrap();
+    let o = cloudmail(&m, &["send", draft.to_str().unwrap()], None);
+    assert_fails!(o, "usage");
+    let v = json_out(&o);
+    assert_eq!(v["error"]["code"], "confirmation_required");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was sent and the draft file was not changed."),
+        "{v}"
+    );
+    let hint = v["error"]["hint"].as_str().unwrap();
+    assert!(hint.contains("--dry-run") && hint.contains("--yes"), "{v}");
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Missing config and missing resources include `Try:` recovery hints.
+    let o = cloudmail_env(
+        &m,
+        &["status"],
+        None,
+        &[("CLOUDMAIL_API_URL", None), ("CLOUDMAIL_API_TOKEN", None)],
+    );
+    assert_fails!(o, "auth");
+    assert!(
+        json_out(&o)["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Try: cloudmail init --json")
+    );
+
+    let o = cloudmail(&m, &["thread", "read", "t_missing"], None);
+    assert_fails!(o, "not_found");
+    assert!(
+        json_out(&o)["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Try: cloudmail inbox")
+    );
+}
+
+#[test]
+fn bounded_defaults_emit_truncation_cues_across_drafts_screener_senders_and_search() {
+    // 30 waiting senders, 30 decided senders, 30 threads for search/inbox.
+    let m = mock(|req| {
+        let (p, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
+        match (req.method.as_str(), p) {
+            ("GET", "/api/screener") => {
+                let senders: Vec<Value> = (1..=30)
+                    .map(|i| json!({ "email": format!("s{i}@example.com"), "name": format!("S{i}"), "thread_count": 1, "last_subject": "Hi", "last_at": 1000 - i }))
+                    .collect();
+                ok(json!({ "senders": senders }))
+            }
+            ("GET", "/api/senders") => {
+                let status = query.strip_prefix("status=").unwrap_or("approved");
+                let senders: Vec<Value> = (1..=15)
+                    .map(|i| json!({ "email": format!("{status}{i}@example.com"), "name": status, "status": status, "decided_at": 1000 - i }))
+                    .collect();
+                ok(json!({ "senders": senders }))
+            }
+            _ => default_handler(req),
+        }
+    });
+
+    // Screener defaults to 25 and shows `showing 25 of 30` in both JSON summary/meta and --styled footer.
+    let v = json_out(&cloudmail(&m, &["screener"], None));
+    assert_eq!(v["data"].as_array().unwrap().len(), 25);
+    assert_eq!(v["meta"]["total"], 30);
+    assert_eq!(v["meta"]["limit"], 25);
+    assert_eq!(v["meta"]["truncated"], true);
+    assert!(v["summary"].as_str().unwrap().contains("showing 25 of 30"), "{v}");
+    let styled = String::from_utf8(cloudmail(&m, &["screener", "--styled"], None).stdout).unwrap();
+    assert!(styled.contains("Showing 25 of 30 senders."), "{styled}");
+    assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
+
+    // Senders defaults to 25 and shows `showing 25 of 30`.
+    let v = json_out(&cloudmail(&m, &["senders"], None));
+    assert_eq!(v["data"].as_array().unwrap().len(), 25);
+    assert_eq!(v["meta"]["total"], 30);
+    assert_eq!(v["meta"]["truncated"], true);
+    assert!(v["summary"].as_str().unwrap().contains("showing 25 of 30"), "{v}");
+    let styled = String::from_utf8(cloudmail(&m, &["senders", "--styled"], None).stdout).unwrap();
+    assert!(styled.contains("Showing 25 of 30 senders."), "{styled}");
+    assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
+
+    // Inbox and search with `--limit 1` emit `meta.has_more`, `more` breadcrumb, and truncation footer.
+    let v = json_out(&cloudmail(&m, &["inbox", "--limit", "1"], None));
+    assert_eq!(v["meta"]["has_more"], true);
+    assert_eq!(v["meta"]["limit"], 1);
+    let styled = String::from_utf8(cloudmail(&m, &["inbox", "--limit", "1", "--styled"], None).stdout).unwrap();
+    assert!(
+        styled.contains("Showing 1 (limit 1, more available). Next:"),
+        "{styled}"
+    );
+
+    let v = json_out(&cloudmail(&m, &["search", "invoice", "--limit", "1"], None));
+    assert_eq!(v["meta"]["has_more"], true);
+    assert!(
+        v["breadcrumbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["action"] == "more"),
+        "{v}"
+    );
+    let styled =
+        String::from_utf8(cloudmail(&m, &["search", "invoice", "--limit", "1", "--styled"], None).stdout).unwrap();
+    assert!(styled.contains("Showing 1 (limit 1, more may exist)."), "{styled}");
+
+    // Draft list defaults to 25 (bounded!) instead of dumping all drafts unbounded.
+    let dm = mock(drafts_worker());
+    for i in 1..=28 {
+        let o = cloudmail(
+            &dm,
+            &["draft", "create", "--subject", &format!("Draft {i}"), "-m", "body"],
+            None,
+        );
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let v = json_out(&cloudmail(&dm, &["draft", "list"], None));
+    assert_eq!(v["data"].as_array().unwrap().len(), 25);
+    assert_eq!(v["meta"]["limit"], 25);
+    assert_eq!(v["meta"]["has_more"], true);
+    assert!(v["meta"]["next_cursor"].is_string(), "{v}");
+    assert!(v["summary"].as_str().unwrap().contains("more available"), "{v}");
+    let styled = String::from_utf8(cloudmail(&dm, &["draft", "list", "--styled"], None).stdout).unwrap();
+    assert!(
+        styled.contains("Showing 25 (limit 25, more available). Next: cloudmail draft list --cursor"),
+        "{styled}"
+    );
+    assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
+
+    // Safe read-only forgiveness: `draft read <did>` works.
+    let first_id = v["data"][0]["id"].as_str().unwrap().to_string();
+    let o = cloudmail(&dm, &["draft", "read", &first_id], None);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json_out(&o)["data"]["id"], first_id);
+}
+
+#[test]
+fn empty_states_are_explicit_and_never_silent_or_ansi_polluted() {
+    let m = mock(|req| {
+        let (p, _) = req.path.split_once('?').unwrap_or((&req.path, ""));
+        match (req.method.as_str(), p) {
+            ("GET", "/api/threads") => ok(json!({ "threads": [], "refinements": refinements(&req.path) })),
+            ("GET", "/api/drafts") => ok(json!({ "drafts": [] })),
+            ("GET", "/api/screener") => ok(json!({ "senders": [] })),
+            ("GET", "/api/senders") => ok(json!({ "senders": [] })),
+            ("GET", "/api/labels") => ok(json!({ "labels": [] })),
+            _ => default_handler(req),
+        }
+    });
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["inbox"], "No threads in inbox (0)."),
+        (&["inbox", "--unread"], "No unread threads in inbox (0)."),
+        (&["search", "nonexistent"], "No matching threads (0)"),
+        (&["starred"], "No starred threads (0)."),
+        (&["label", "list"], "No labels (0)."),
+        (&["label", "threads", "Work"], "No threads labelled \"Work\" (0)."),
+        (&["draft", "list"], "No drafts (0)."),
+        (&["screener"], "No senders waiting (0)."),
+        (&["senders"], "No senders decided yet (0)."),
+        (&["senders", "--search", "nobody"], "No matching senders (0)."),
+    ];
+
+    for (args, expected_text) in cases {
+        // Text (--styled) mode: non-empty explicit 0-count message, zero ANSI.
+        let mut styled_args = args.to_vec();
+        styled_args.push("--styled");
+        let o = cloudmail(&m, &styled_args, None);
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let out = String::from_utf8(o.stdout).unwrap();
+        assert!(
+            out.contains(expected_text),
+            "styled {args:?}: expected {expected_text:?} in {out:?}"
+        );
+        assert!(!out.contains('\x1b'), "ANSI leaked in {args:?}: {out:?}");
+
+        // JSON mode: `data: []` with explicit 0 summary.
+        let v = json_out(&cloudmail(&m, args, None));
+        assert_eq!(v["data"], json!([]), "{args:?}");
+        assert!(v["summary"].as_str().unwrap().contains('0'), "{args:?}: {v}");
+
+        // Quiet mode: bare `[]`.
+        let mut quiet_args = args.to_vec();
+        quiet_args.push("--quiet");
+        let o = cloudmail(&m, &quiet_args, None);
+        assert!(o.status.success());
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "[]", "{args:?}");
+    }
+
+    // Empty body on piped compose fails fast without launching $EDITOR, with a `Try:` hint.
+    let o = cloudmail(&m, &["compose", "--to", "a@b.com", "--subject", "Hi"], Some(""));
+    assert_fails!(o, "usage");
+    let v = json_out(&o);
+    assert!(v["error"]["hint"].as_str().unwrap().contains("Try: pass -m"), "{v}");
+}

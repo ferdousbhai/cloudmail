@@ -9,7 +9,7 @@ use cloudmail_api::{Client, ErrorKind, MailboxUpdate, config, keyring};
 use crate::Ctx;
 use crate::cli::*;
 use crate::docs;
-use crate::mail::confirm;
+use crate::mail::confirm_with;
 use crate::output::{CliError, CliResult, Response, bold, crumb, dim, shell_arg};
 use crate::render;
 use crate::setup;
@@ -144,7 +144,7 @@ pub fn mailbox(ctx: &Ctx, cmd: MailboxCommand) -> CliResult {
             let list = client.mailboxes(all)?;
             let summary = format!("{} mailbox{}", list.len(), if list.len() == 1 { "" } else { "es" });
             let human = if list.is_empty() {
-                "No mailboxes yet; add one with `cloudmail mailbox add <address>`".into()
+                "No mailboxes (0). Add one with `cloudmail mailbox add <address>`.".into()
             } else {
                 render::mailboxes(&list, all)
             };
@@ -204,9 +204,8 @@ pub fn mailbox(ctx: &Ctx, cmd: MailboxCommand) -> CliResult {
             reply_notes,
         } => {
             if name.is_none() && screen.is_none() && position.is_none() && reply_notes.is_none() {
-                return Err(
-                    CliError::usage("nothing to change").hint("pass --name, --screen, --position or --reply-notes")
-                );
+                return Err(CliError::usage("nothing to change")
+                    .hint("Try: pass --name, --screen, --position, or --reply-notes"));
             }
             let reply_notes = match reply_notes.as_deref() {
                 Some("-") => Some(crate::mail::read_stdin()?),
@@ -214,9 +213,8 @@ pub fn mailbox(ctx: &Ctx, cmd: MailboxCommand) -> CliResult {
             };
             let email = email.to_ascii_lowercase();
             if !client.mailboxes(false)?.iter().any(|m| m.email == email) {
-                return Err(
-                    CliError::not_found(format!("no mailbox {email}")).hint("add it with `cloudmail mailbox add`")
-                );
+                return Err(CliError::not_found(format!("no mailbox {email}"))
+                    .hint("Try: cloudmail mailbox list (or add it with `cloudmail mailbox add <email>`)"));
             }
             let mailbox = client.put_mailbox(
                 &email,
@@ -262,9 +260,15 @@ pub fn mailbox(ctx: &Ctx, cmd: MailboxCommand) -> CliResult {
             ))
         }
         MailboxCommand::Remove { email, yes } => {
-            confirm(
+            confirm_with(
+                ctx,
                 yes,
                 &format!("Remove mailbox {email}? Mail to it will be screened as an unknown address."),
+                "Nothing was changed.",
+                &format!(
+                    "Try: re-run with --yes after owner confirmation: cloudmail mailbox remove {} --yes",
+                    shell_arg(&email)
+                ),
             )?;
             client.delete_mailbox(&email)?;
             Ok(Response::new(
@@ -305,20 +309,23 @@ pub fn user(ctx: &Ctx, cmd: UserCommand) -> CliResult {
         UserCommand::List => {
             let list = client.users()?;
             let w = list.iter().map(|u| u.name.len()).max().unwrap_or(0);
-            let human = list
-                .iter()
-                .map(|u| {
-                    let state = u.state();
-                    format!(
-                        "{}  {}  {}  {}",
-                        render::pad(&render::clean_line(&u.name), w),
-                        render::pad(&u.role, 5),
-                        render::pad(&state, 13),
-                        dim(&u.mailboxes.join(", "))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let human = if list.is_empty() {
+                "No users (0).".to_string()
+            } else {
+                list.iter()
+                    .map(|u| {
+                        let state = u.state();
+                        format!(
+                            "{}  {}  {}  {}",
+                            render::pad(&render::clean_line(&u.name), w),
+                            render::pad(&u.role, 5),
+                            render::pad(&state, 13),
+                            dim(&u.mailboxes.join(", "))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             let ids = list.iter().map(|u| u.name.clone()).collect();
             let summary = crate::mail::plural(list.len(), "user");
             Ok(Response::new(&list, summary).human(human).ids(ids).crumbs(vec![crumb(
@@ -404,7 +411,17 @@ pub fn user(ctx: &Ctx, cmd: UserCommand) -> CliResult {
                     "Sign {name} out everywhere? Their mail stays; `cloudmail user invite {name}` lets them back in."
                 )
             };
-            confirm(yes, &question)?;
+            let purge_flag = if purge { " --purge" } else { "" };
+            confirm_with(
+                ctx,
+                yes,
+                &question,
+                "Nothing was changed.",
+                &format!(
+                    "Try: re-run with --yes after owner confirmation: cloudmail user revoke {}{purge_flag} --yes",
+                    shell_arg(&name)
+                ),
+            )?;
             client.revoke_user(&name, purge)?;
             let summary = if purge {
                 format!("Removed {name} and their mail; remove their addresses' Email Routing rules too")
@@ -464,9 +481,15 @@ pub fn machine(ctx: &Ctx, cmd: MachineCommand) -> CliResult {
             ]))
         }
         MachineCommand::Remove { id, yes } => {
-            confirm(
+            confirm_with(
+                ctx,
                 yes,
                 &format!("Sign machine {id} out? `cloudmail machine add` lets it back in."),
+                "Nothing was changed.",
+                &format!(
+                    "Try: re-run with --yes after owner confirmation: cloudmail machine remove {} --yes",
+                    shell_arg(&id)
+                ),
             )?;
             let is_current = client
                 .machines()
@@ -535,9 +558,15 @@ pub fn mcp(ctx: &Ctx, cmd: McpCommand) -> CliResult {
                 )]))
         }
         McpCommand::Revoke { id, yes } => {
-            confirm(
+            confirm_with(
+                ctx,
                 yes,
                 &format!("Disconnect app {id}? It can't use your mail again until you allow it anew."),
+                "Nothing was changed.",
+                &format!(
+                    "Try: re-run with --yes after owner confirmation: cloudmail mcp revoke {} --yes",
+                    shell_arg(&id)
+                ),
             )?;
             client.revoke_mcp_client(&id)?;
             Ok(Response::new(json!({ "id": id }), format!("Disconnected app {id}")))

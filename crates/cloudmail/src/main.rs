@@ -11,6 +11,7 @@ mod output;
 mod render;
 mod setup;
 mod sources;
+mod suggest;
 mod sync;
 mod web;
 
@@ -20,7 +21,7 @@ use std::io::Write;
 
 use cli::{Cli, Command};
 use cloudmail_api::{Client, config};
-use output::{CliError, CliResult, Mode, Response, exit};
+use output::{CliResult, Mode, Response, exit};
 
 pub struct Ctx {
     pub mode: Mode,
@@ -83,49 +84,25 @@ fn main() {
     {
         agent_skill::refresh(&home, &docs::AGENT_SKILL);
     }
-    let matches = match Cli::command().try_get_matches() {
+    let cmd = Cli::command();
+    let matches = match cmd.clone().try_get_matches() {
         Ok(m) => m,
         Err(e) => {
             use clap::error::ErrorKind;
-            if matches!(
-                e.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-            ) {
+            if e.kind() == ErrorKind::DisplayHelp {
                 let err = docs::with_examples(Cli::command())
                     .try_get_matches()
                     .expect_err("help request returns DisplayHelp");
                 let _ = err.print();
-                std::process::exit(if e.kind() == ErrorKind::DisplayHelp {
-                    exit::OK
-                } else {
-                    exit::FAILURE
-                });
+                std::process::exit(exit::OK);
             }
             if e.kind() == ErrorKind::DisplayVersion {
                 let _ = e.print();
                 std::process::exit(exit::OK);
             }
             let mode = mode_from_raw_args();
-            if mode.is_machine() {
-                let rendered = e.render().to_string();
-                let message = rendered
-                    .lines()
-                    .take_while(|l| !l.starts_with("Usage:") && !l.starts_with("For more information"))
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let message = message.trim_start_matches("error: ");
-                CliError::usage(if message.is_empty() {
-                    "invalid arguments"
-                } else {
-                    message
-                })
-                .hint("run `cloudmail commands --json` or `cloudmail <command> --help`")
-                .print(mode);
-                std::process::exit(exit::FAILURE);
-            }
-            let _ = e.print();
+            let raw_args: Vec<String> = std::env::args().skip(1).collect();
+            suggest::clap_error(&cmd, &raw_args, &e).print(mode);
             std::process::exit(exit::FAILURE);
         }
     };
@@ -169,7 +146,7 @@ fn dispatch(ctx: &Ctx, command: Option<Command>) -> CliResult {
         Command::Label(l) => labels::label(ctx, l),
         Command::Forward(a) => labels::forward(ctx, &a),
         Command::Thread(t) => mail::thread(ctx, t),
-        Command::Screener(a) => mail::screener(ctx, a.command),
+        Command::Screener(a) => mail::screener(ctx, a.command, a.limit),
         Command::Senders(a) => mail::senders(ctx, &a),
         Command::Compose(a) => mail::compose(ctx, &a),
         Command::Reply(a) => mail::reply(ctx, &a),

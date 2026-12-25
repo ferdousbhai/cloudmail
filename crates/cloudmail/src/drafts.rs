@@ -7,14 +7,14 @@ use cloudmail_api::{Draft, DraftEdit, DraftPage, DraftSummary, ErrorKind, SendRe
 use crate::Ctx;
 use crate::cli::*;
 use crate::mail::{
-    ReplyTo, addresses, attachments, body, confirm, each_item, missing, plural, reply_request, sent_response,
-    with_attachments,
+    ReplyTo, addresses, attachments, body, confirm_with, each_item, missing, plural, reply_request, sent_response,
+    shell_join, with_attachments,
 };
 use crate::output::{self, CliError, CliResult, Mode, Response, bold, crumb, dim};
 use crate::render::{self, clean, clean_line, md, pad, truncate};
 use crate::sources::{self, How};
 
-const LIST_HINT: &str = "list drafts with `cloudmail draft list`";
+const LIST_HINT: &str = "Try: cloudmail draft list";
 
 pub fn draft(ctx: &Ctx, cmd: DraftCommand) -> CliResult {
     match cmd {
@@ -61,7 +61,13 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> CliResult {
                 from: a.from.as_deref(),
                 no_quote: a.no_quote,
             };
-            let mut req = reply_request(client, &wanted, &a.body, "the reply is empty; nothing saved")?;
+            let mut req = reply_request(
+                client,
+                ctx.interactive(),
+                &wanted,
+                &a.body,
+                "the reply is empty; nothing saved",
+            )?;
             // A reply is addressed by what it answers; anyone named is added, and a subject replaces its own.
             if !a.to.is_empty() {
                 req.to = addresses(&a.to);
@@ -74,9 +80,10 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> CliResult {
             req
         }
         None => {
-            let (text, _) = body(&a.body, "")?;
+            let (text, _) = body(ctx.interactive(), &a.body, "")?;
             if text.trim().is_empty() {
-                return Err(CliError::usage("the message body is empty; nothing saved"));
+                return Err(CliError::usage("the message body is empty; nothing saved")
+                    .hint("Try: pass -m \"<text>\", --message-file <path>, or pipe the body on stdin"));
             }
             SendRequest {
                 from: a.from.clone(),
@@ -107,10 +114,19 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> CliResult {
         .crumbs(draft_crumbs(&saved.id)))
 }
 
-fn list(ctx: &Ctx, limit: Option<u32>, cursor: Option<&str>) -> CliResult {
-    let DraftPage { drafts, next_cursor } = ctx.client()?.drafts(cursor, limit)?;
+fn list(ctx: &Ctx, limit: u32, cursor: Option<&str>) -> CliResult {
+    let limit = limit.max(1);
+    let DraftPage { drafts, next_cursor } = ctx.client()?.drafts(cursor, Some(limit))?;
     sources::say_drafts(How::Listed, &drafts);
-    let summary = plural(drafts.len(), "draft");
+    let more_cmd = next_cursor.as_ref().map(|next| {
+        let next = output::shell_arg(next);
+        format!("cloudmail draft list --cursor {next} --limit {limit}")
+    });
+    let summary = if more_cmd.is_some() {
+        format!("{} (limit {limit}; more available)", plural(drafts.len(), "draft"))
+    } else {
+        plural(drafts.len(), "draft")
+    };
     let mut crumbs = vec![
         crumb("show", "cloudmail draft show <draft-id>", "Read a draft whole"),
         crumb(
@@ -125,64 +141,76 @@ fn list(ctx: &Ctx, limit: Option<u32>, cursor: Option<&str>) -> CliResult {
             "Write a new draft",
         ),
     ];
-    if let (Some(next), Some(limit)) = (&next_cursor, limit) {
-        let next = output::shell_arg(next);
-        crumbs.push(crumb(
-            "more",
-            &format!("cloudmail draft list --cursor {next} --limit {limit}"),
-            "Next page",
-        ));
+    if let Some(cmd) = &more_cmd {
+        crumbs.push(crumb("more", cmd, "Next page"));
     }
     let mut resp = match ctx.mode {
         Mode::Json | Mode::Quiet => Response::new(&drafts, summary),
         _ => Response::from_value(serde_json::Value::Null, summary),
     }
-    .crumbs(crumbs);
+    .crumbs(crumbs)
+    .meta("limit", limit);
     if let Some(next) = next_cursor {
-        resp = resp.meta("next_cursor", next);
+        resp = resp.meta("next_cursor", next).meta("has_more", true);
     }
     match ctx.mode {
         Mode::Human => {
-            let clock = Clock::now();
-            let id_w = drafts.iter().map(|d| d.id.chars().count()).max().unwrap_or(0);
-            let subject_w = render::width().saturating_sub(id_w + 22 + 10 + 6).max(20);
-            let human = drafts
-                .iter()
-                .map(|d| {
-                    let to_line = d.to_line();
-                    let to = if to_line.is_empty() {
-                        "(no recipient)"
-                    } else {
-                        to_line.as_str()
-                    };
-                    let mut subject = clean_line(&d.subject);
-                    if d.attachment_count > 0 {
-                        subject.push_str(" 📎");
-                    }
-                    format!(
-                        "  {} {} {} {}",
-                        dim(&pad(&d.id, id_w)),
-                        pad(&truncate(&clean_line(to), 22), 22),
-                        pad(&truncate(&subject, subject_w), subject_w),
-                        dim(&clock.short_time(d.updated_at)),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let human = if drafts.is_empty() {
+                "No drafts (0).".to_string()
+            } else {
+                let clock = Clock::now();
+                let id_w = drafts.iter().map(|d| d.id.chars().count()).max().unwrap_or(0);
+                let subject_w = render::width().saturating_sub(id_w + 22 + 10 + 6).max(20);
+                let mut out = drafts
+                    .iter()
+                    .map(|d| {
+                        let to_line = d.to_line();
+                        let to = if to_line.is_empty() {
+                            "(no recipient)"
+                        } else {
+                            to_line.as_str()
+                        };
+                        let mut subject = clean_line(&d.subject);
+                        if d.attachment_count > 0 {
+                            subject.push_str(" 📎");
+                        }
+                        format!(
+                            "  {} {} {} {}",
+                            dim(&pad(&d.id, id_w)),
+                            pad(&truncate(&clean_line(to), 22), 22),
+                            pad(&truncate(&subject, subject_w), subject_w),
+                            dim(&clock.short_time(d.updated_at)),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if let Some(cmd) = &more_cmd {
+                    out.push_str(&format!(
+                        "\nShowing {} (limit {limit}, more available). Next: {cmd}",
+                        drafts.len()
+                    ));
+                }
+                out
+            };
             resp = resp.human(human);
         }
         Mode::Markdown => {
-            let clock = Clock::now();
-            let mut markdown = String::from("| ID | To | Subject | Saved |\n|---|---|---|---|");
-            for d in &drafts {
-                markdown.push_str(&format!(
-                    "\n| `{}` | {} | {} | {} |",
-                    d.id,
-                    md(&d.to_line()),
-                    md(&d.subject),
-                    clock.short_time(d.updated_at)
-                ));
-            }
+            let markdown = if drafts.is_empty() {
+                "No drafts (0).".to_string()
+            } else {
+                let clock = Clock::now();
+                let mut out = String::from("| ID | To | Subject | Saved |\n|---|---|---|---|");
+                for d in &drafts {
+                    out.push_str(&format!(
+                        "\n| `{}` | {} | {} | {} |",
+                        d.id,
+                        md(&d.to_line()),
+                        md(&d.subject),
+                        clock.short_time(d.updated_at)
+                    ));
+                }
+                out
+            };
             resp = resp.markdown(markdown);
         }
         Mode::Ids | Mode::Count => resp = resp.ids(drafts.into_iter().map(|d| d.id).collect()),
@@ -272,10 +300,10 @@ fn edit(ctx: &Ctx, a: &DraftEditArgs) -> CliResult {
     let client = ctx.client()?;
     // Only a body that was named replaces the text: stdin is read for `-m -` alone.
     let text = if a.body.message.is_some() || a.body.message_file.is_some() {
-        let (text, _) = body(&a.body, "")?;
+        let (text, _) = body(ctx.interactive(), &a.body, "")?;
         if text.trim().is_empty() {
             return Err(CliError::usage("the new text is empty; nothing changed")
-                .hint("to drop the draft, `cloudmail draft delete`"));
+                .hint("Try: cloudmail draft delete <id> --yes to remove the draft"));
         }
         Some(text)
     } else {
@@ -344,7 +372,7 @@ fn send(ctx: &Ctx, id: &str) -> CliResult {
         let err = missing("draft", id, LIST_HINT)(e);
         if no_recipient {
             err.hint(format!(
-                "add one: `cloudmail draft edit {} --to <email>`",
+                "Try: cloudmail draft edit {} --to <email>",
                 output::shell_arg(id)
             ))
         } else {
@@ -356,7 +384,16 @@ fn send(ctx: &Ctx, id: &str) -> CliResult {
 
 fn delete(ctx: &Ctx, ids: &[String], yes: bool) -> CliResult {
     let client = ctx.client()?;
-    confirm(yes, &format!("Delete {}?", plural(ids.len(), "draft")))?;
+    confirm_with(
+        ctx,
+        yes,
+        &format!("Delete {}?", plural(ids.len(), "draft")),
+        "Nothing was deleted.",
+        &format!(
+            "Try: re-run with --yes after owner confirmation: cloudmail draft delete {} --yes",
+            shell_join(ids)
+        ),
+    )?;
     each_item(
         ids,
         "draft",

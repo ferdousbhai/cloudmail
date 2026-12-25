@@ -385,6 +385,7 @@ impl AttachmentKind {
 #[derive(Subcommand, Debug)]
 pub enum ThreadCommand {
     /// Show every message in a thread (does not mark it read unless --mark-read)
+    #[command(alias = "show")]
     Read {
         /// Thread ID (t_…)
         id: String,
@@ -437,6 +438,9 @@ pub enum ThreadCommand {
 
 #[derive(Args, Debug)]
 pub struct ScreenerArgs {
+    /// Maximum number of waiting senders
+    #[arg(long, short = 'n', default_value_t = 25)]
+    pub limit: u32,
     #[command(subcommand)]
     pub command: Option<ScreenerCommand>,
 }
@@ -444,7 +448,11 @@ pub struct ScreenerArgs {
 #[derive(Subcommand, Debug)]
 pub enum ScreenerCommand {
     /// List senders waiting to be screened (the default)
-    List,
+    List {
+        /// Maximum number of waiting senders
+        #[arg(long, short = 'n')]
+        limit: Option<u32>,
+    },
     /// Screen senders in: their mail moves to the Inbox, future mail goes straight there
     Approve {
         /// Their addresses
@@ -467,6 +475,9 @@ pub struct SendersArgs {
     /// Only senders whose address or name contains this
     #[arg(long, value_name = "TEXT")]
     pub search: Option<String>,
+    /// Maximum number of senders
+    #[arg(long, short = 'n', default_value_t = 25)]
+    pub limit: u32,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -581,14 +592,15 @@ pub enum DraftCommand {
     Create(DraftCreateArgs),
     /// List drafts, newest first
     List {
-        /// Maximum number of drafts (default: all of them)
-        #[arg(long, short = 'n')]
-        limit: Option<u32>,
+        /// Maximum number of drafts
+        #[arg(long, short = 'n', default_value_t = 25)]
+        limit: u32,
         /// Only the drafts after an earlier page (its meta.next_cursor)
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Show a draft whole: who it is to, its text and its files
+    #[command(alias = "read")]
     Show {
         /// Draft ID (d_…)
         id: String,

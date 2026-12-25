@@ -642,8 +642,8 @@ pub fn help(words: &[String]) -> CliResult {
     for word in words {
         cmd = cmd.find_subcommand_mut(word).ok_or_else(|| {
             CliError::usage(format!("no help for `{}`", words.join(" "))).hint(format!(
-                "topics: {}; commands: `cloudmail commands`",
-                TOPICS.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ")
+                "Try: cloudmail help {} (or `cloudmail commands --json`)",
+                TOPICS.iter().map(|(t, _)| *t).collect::<Vec<_>>().join("|")
             ))
         })?;
     }
@@ -955,8 +955,8 @@ Write without sending. Asked to write, draft or prepare a message, save a draft;
     cloudmail draft send <draft-id>        # sends it as it stands; only when asked to send
     cloudmail draft delete <draft-id> --yes
 
-`draft list` gives every draft by its first words; `draft show` gives one whole, with its files. `--limit N` stops after
-N, and `--cursor` with that answer's `meta.next_cursor` goes on from there.
+`draft list` gives up to 25 drafts by default (newest first, by snippet); `draft show` gives one whole, with its files.
+`--limit N` sets the page size, and `--cursor` with `meta.next_cursor` goes on from there.
 
 A draft is kept in your worker, and the desktop app lists it under Drafts, where it opens in the composer to
 change, send or discard. A thread whose `has_draft` is true has a reply waiting there (the draft's `thread_id` is
@@ -1254,24 +1254,65 @@ mod tests {
 
     #[test]
     fn skill_commands_are_real() {
-        // Every `cloudmail …` line in the skill's Use block names a real command.
+        // Every `cloudmail …` command in SKILL.md (both plain lines and inline backticks) names a real command.
         let all = {
             let mut v = Vec::new();
             paths(&crate::cli::Cli::command(), "", &mut v);
             v
         };
         assert!(SKILL.starts_with("---\nname: cloudmail\n"));
+        assert!(
+            !SKILL.contains("GHOST_SOURCES"),
+            "SKILL.md must never mention GHOST_SOURCES"
+        );
+
+        let check_invocation = |snippet: &str| {
+            let mut parts = snippet.split_whitespace().skip(1);
+            let Some(first) = parts.next() else { return };
+            if first.starts_with('<') || first.starts_with('-') {
+                return;
+            }
+            let second = parts.next().filter(|w| {
+                !w.starts_with('<')
+                    && !w.starts_with('[')
+                    && !w.starts_with('-')
+                    && w.chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '-' || c == '|' || c == '\\')
+            });
+            for w1 in first.replace("\\|", "|").split('|') {
+                if let Some(w2_raw) = second {
+                    let alts: Vec<String> = w2_raw.replace("\\|", "|").split('|').map(str::to_string).collect();
+                    let all_two_word = alts.iter().all(|w2| all.contains(&format!("{w1} {w2}")));
+                    if all_two_word {
+                        continue;
+                    }
+                }
+                assert!(
+                    all.iter().any(|p| p == w1),
+                    "skill names an unknown command `{w1}` in: {snippet}"
+                );
+            }
+        };
+
         for line in SKILL.lines().filter(|l| l.starts_with("cloudmail ")) {
-            let words: Vec<&str> = line
-                .split_whitespace()
-                .skip(1)
-                .take_while(|w| w.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
-                .collect();
-            let found = (1..=words.len().min(2))
-                .rev()
-                .any(|n| all.contains(&words[..n].join(" ")));
-            assert!(found, "skill names an unknown command: {line}");
+            check_invocation(line);
         }
+        let mut checked = 0usize;
+        let mut rest = SKILL;
+        while let Some(start) = rest.find('`') {
+            rest = &rest[start + 1..];
+            let Some(end) = rest.find('`') else { break };
+            let span = &rest[..end];
+            rest = &rest[end + 1..];
+            if span.starts_with("cloudmail ") {
+                check_invocation(span);
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 15,
+            "expected Quick Reference commands in SKILL.md, checked {checked}"
+        );
     }
 
     #[test]

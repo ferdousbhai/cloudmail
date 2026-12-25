@@ -481,25 +481,37 @@ impl From<ApiError> for CliError {
         let (kind, hint) = match e.kind {
             ErrorKind::Config => (
                 Kind::Auth,
-                Some("invited? `cloudmail connect <invite link>`; your own deployment: `cloudmail setup`"),
+                Some(
+                    "Try: cloudmail init --json (invited? `cloudmail connect <invite-link>`; own domain: `cloudmail setup <email> --dry-run`)",
+                ),
             ),
             ErrorKind::Unauthorized => (
                 Kind::Auth,
                 Some(
-                    "the worker didn't accept this token for that: check `cloudmail config show`; if you were invited, ask for a new invite",
+                    "Try: cloudmail config show (check api_url/token; if invited, ask your admin for a new invite link and run `cloudmail connect <invite-link> --force`)",
                 ),
             ),
-            ErrorKind::NotFound => (Kind::NotFound, None),
+            ErrorKind::NotFound => (
+                Kind::NotFound,
+                Some("Try: cloudmail inbox (or `cloudmail draft list` / `cloudmail label list` to verify the ID)"),
+            ),
             ErrorKind::BadRequest => (Kind::Usage, None),
             ErrorKind::Network => (
                 Kind::Unavailable,
-                Some("check api_url with `cloudmail config show` and your connection"),
+                Some("Try: cloudmail status --json and `cloudmail config show` to verify api_url and connectivity"),
             ),
-            ErrorKind::Api | ErrorKind::Decode | ErrorKind::WorkerOutdated => (Kind::Unavailable, None),
+            ErrorKind::WorkerOutdated => (
+                Kind::Unavailable,
+                Some("Try: cloudmail setup (admin updates the worker)"),
+            ),
+            ErrorKind::Api | ErrorKind::Decode => (
+                Kind::Unavailable,
+                Some("Try: cloudmail status --json to verify worker health"),
+            ),
             ErrorKind::RateLimited => (
                 Kind::Unavailable,
                 Some(
-                    "nothing was sent: wait until the time the message gives and send it then, without retrying sooner; the admin can raise the limit (`cloudmail user limit <name>`)",
+                    "Nothing was sent. Wait until the time in the message before retrying; an admin can adjust limits with `cloudmail user limit <name>`",
                 ),
             ),
         };

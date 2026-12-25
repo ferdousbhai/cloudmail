@@ -15,7 +15,7 @@ use cloudmail_api::{Address, Client, ErrorKind, Message, SendRequest, ThreadDeta
 use crate::Ctx;
 use crate::cli::{Folder, SendArgs, SyncArgs};
 use crate::mail::{
-    attachments, backoff, build_reply, confirm, missing, plural, preview_send, sent_response, with_attachments,
+    attachments, backoff, build_reply, confirm_with, missing, plural, preview_send, sent_response, with_attachments,
     write_watch_line,
 };
 use crate::output::{self, CliError, CliResult, Mode, Response, crumb};
@@ -1049,27 +1049,31 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
     let draft_path = expand_tilde(&a.file)?;
     let meta = std::fs::metadata(&draft_path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => CliError::not_found(format!("draft file not found: {}", draft_path.display()))
-            .hint("check the path or look in ~/Mail/Cloudmail/Drafts/"),
+            .hint("Try: check the path in ~/Mail/Cloudmail/Drafts/ (or `cloudmail draft list` for Worker drafts)"),
         _ => CliError::generic(format!("could not read {}: {e}", draft_path.display())),
     })?;
     if meta.is_dir() {
         return Err(CliError::usage(format!(
             "{} is a directory, not a draft file",
             draft_path.display()
-        )));
+        ))
+        .hint("Try: pass a Markdown draft file path, e.g. `cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --dry-run`"));
     }
     let raw = std::fs::read_to_string(&draft_path)
         .map_err(|e| CliError::generic(format!("could not read {}: {e}", draft_path.display())))?;
     let draft = parse_draft_markdown(&raw)?;
 
     if draft.body.trim().is_empty() {
-        return Err(CliError::usage("the draft body is empty; nothing sent"));
+        return Err(CliError::usage("the draft body is empty; nothing sent")
+            .hint("Try: add the plain-text message body after the closing `---` in the draft file"));
     }
     if draft.reply_to.is_none() && draft.reply_all {
-        return Err(CliError::usage("`reply_all: true` requires `reply_to:` in frontmatter"));
+        return Err(CliError::usage("`reply_all: true` requires `reply_to:` in frontmatter")
+            .hint("Try: add `reply_to: t_...` to frontmatter or remove `reply_all: true`"));
     }
     if draft.reply_to.is_none() && draft.to.is_empty() {
-        return Err(CliError::usage("draft frontmatter requires `to:` (or `reply_to:`)"));
+        return Err(CliError::usage("draft frontmatter requires `to:` (or `reply_to:`)")
+            .hint("Try: add `to: recipient@example.com` or `reply_to: t_...` to the YAML frontmatter"));
     }
     validate_addresses("to", &draft.to)?;
     validate_addresses("cc", &draft.cc)?;
@@ -1079,19 +1083,29 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
     let files = attachments(&attach_paths)?;
     cloudmail_api::client::check_limit(&files)?;
 
-    // Off a TTY without --yes, refuse before touching the Worker API.
-    if !a.dry_run && !a.yes && !(output::stdin_is_tty() && output::stdout_is_tty()) {
-        confirm(false, "Send draft?")?;
+    let send_arg = output::shell_arg(&a.file.display().to_string());
+    let send_hint = format!(
+        "Try: preview first with `cloudmail send {send_arg} --dry-run`, or re-run with --yes after owner confirmation: cloudmail send {send_arg} --yes"
+    );
+
+    // Off an interactive TTY without --yes, refuse before touching the Worker API.
+    if !a.dry_run && !a.yes && !ctx.interactive() {
+        confirm_with(
+            ctx,
+            false,
+            "Send draft?",
+            "Nothing was sent and the draft file was not changed.",
+            &send_hint,
+        )?;
     }
 
     let req = if let Some(thread_id) = draft.reply_to.as_deref() {
         let client = ctx.client()?;
         let (detail, ids) = std::thread::scope(|s| {
             let ids = s.spawn(|| client.identities());
-            let detail =
-                client
-                    .thread(thread_id)
-                    .map_err(missing("thread", thread_id, "list threads with `cloudmail inbox`"));
+            let detail = client
+                .thread(thread_id)
+                .map_err(missing("thread", thread_id, "Try: cloudmail inbox"));
             let ids = ids
                 .join()
                 .unwrap_or_else(|_| Err(cloudmail_api::Error::new(ErrorKind::Network, "worker thread panicked")))
@@ -1103,7 +1117,7 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
             && !own.contains(&bare_email(f))
         {
             return Err(
-                CliError::usage(format!("{f} is not one of your mailboxes")).hint("see `cloudmail mailbox list`")
+                CliError::usage(format!("{f} is not one of your mailboxes")).hint("Try: cloudmail mailbox list")
             );
         }
         let default_from = ids.default.as_ref().map(|d| d.email.as_str());
@@ -1141,7 +1155,13 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
     }
 
     let to_text = req.to.join(", ");
-    confirm(a.yes, &format!("Send \"{}\" to {to_text}?", req.subject))?;
+    confirm_with(
+        ctx,
+        a.yes,
+        &format!("Send \"{}\" to {to_text}?", req.subject),
+        "Nothing was sent and the draft file was not changed.",
+        &send_hint,
+    )?;
 
     let resp = ctx.client()?.send(&req)?;
     let mut removed = false;
