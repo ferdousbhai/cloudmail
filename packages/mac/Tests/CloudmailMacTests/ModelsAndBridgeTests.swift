@@ -146,7 +146,7 @@ final class ModelsAndBridgeTests: XCTestCase {
                 return CommandOutput(status: 0, stdout: Data(#"{"ok":true,"data":[]}"#.utf8))
             }
             if args.first == "label" && args.dropFirst().first == "create" {
-                return CommandOutput(status: 0, stdout: Data(#"{"ok":true,"data":{"id":"l_9","name":"-urgent","color":"#b60205"}}"#.utf8))
+                return CommandOutput(status: 0, stdout: Data(##"{"ok":true,"data":{"id":"l_9","name":"-urgent","color":"#b60205"}}"##.utf8))
             }
             return CommandOutput(status: 0, stdout: Data(#"{"ok":true,"data":{}}"#.utf8))
         }

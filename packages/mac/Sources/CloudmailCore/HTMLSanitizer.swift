@@ -67,7 +67,7 @@ public enum EmailHTMLRenderer {
         html = replacing(
             html,
             pattern: #"(?is)\b(href|src|action)\s*=\s*(?:javascript|vbscript)\s*:[^\s>]*"#,
-            with: #"$1="#""#
+            with: "$1=\"#\""
         )
 
         return html
