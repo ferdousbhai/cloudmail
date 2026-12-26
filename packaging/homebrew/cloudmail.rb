@@ -3,7 +3,7 @@
 # Release workflow (`release-binaries.yml`) stamps `version` and `sha256` from
 # that release's `SHA256SUMS` and attaches the ready-to-install `cloudmail.rb`.
 cask "cloudmail" do
-  version "0.16.0"
+  version "0.17.0"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
 
   url "https://github.com/ferdousbhai/cloudmail/releases/download/v#{version}/cloudmail-macos-arm64.tar.gz",
