@@ -432,12 +432,15 @@ pub fn decided(list: &[Sender]) -> String {
 pub fn mailboxes(list: &[Mailbox], owners: bool) -> String {
     let w = list.iter().map(|m| m.email.len()).max().unwrap_or(0);
     let uw = list.iter().map(|m| m.user.len()).max().unwrap_or(0);
+    let default_idx = list.iter().position(|m| !cloudmail_api::text::is_catch_all(&m.email));
     list.iter()
         .enumerate()
         .map(|(i, m)| {
             let kind = if m.screen { "screened" } else { "direct" };
-            let default = if i == 0 && !owners {
+            let default = if !owners && default_idx == Some(i) {
                 dim("  (default From)")
+            } else if cloudmail_api::text::is_catch_all(&m.email) {
+                dim("  (catch-all)")
             } else {
                 String::new()
             };

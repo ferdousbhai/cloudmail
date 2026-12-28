@@ -4,11 +4,17 @@ import { LABELLED, labels, listLabelsStmt, threadLabelsStmt, withLabels, type La
 import { releaseSend, reserveSend } from "./limits";
 import {
   allMailboxes,
+  catchAllOf,
+  defaultIdentity,
   deleteMailbox,
   findMailbox,
   getSettings,
+  isConcreteEmail,
   isForwardTarget,
+  isValidMailboxAddress,
   mailboxes,
+  matchIdentity,
+  matchingMemberIds,
   memberIds,
   SEND_LIMITS,
   type SettingsPatch,
@@ -226,7 +232,6 @@ export function screenerStmt(env: Env, userId: string) {
   ).bind(userId);
 }
 
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 /** The most rows one paginated list request returns, shared across threads, views, drafts and MCP. */
 export const MAX_PAGE_LIMIT = 200;
 /** A D1 row holds at most 2 MB; cap large text columns at half of that so a row never hits the limit. */
@@ -450,7 +455,7 @@ async function boot(env: Env, u: Caller, url: URL): Promise<Response> {
   return json({
     user: { name: u.name, role: u.admin ? "admin" : "user" },
     identities: ids,
-    default_identity: ids[0] ?? null,
+    default_identity: defaultIdentity(ids),
     counts,
     labels: userLabels,
     screener,
@@ -607,12 +612,26 @@ export interface Outgoing {
   attachments: OutgoingAttachment[];
 }
 
-/** Which of the user's mailboxes a message is from: the one asked for, or their first. */
+/**
+ * Which of the user's mailboxes a message is from: an exact mailbox, any concrete address on a `*@domain` catch-all
+ * they own (unless that exact address belongs to another user), or their first concrete mailbox when left out.
+ */
 export async function senderIdentity(env: Env, userId: string, asked?: string): Promise<{ from: Address; ids: Address[] } | null> {
   const ids = await identities(env, userId);
-  const requested = asked ? (await parseAddressList(asked))[0] : ids[0];
-  const identity = requested && ids.find((i) => i.email === requested.email);
-  return identity ? { from: { email: identity.email, name: requested.name || identity.name }, ids } : null;
+  if (!asked) {
+    const def = defaultIdentity(ids);
+    return def ? { from: { email: def.email, name: def.name }, ids } : null;
+  }
+  const requested = (await parseAddressList(asked))[0];
+  if (!requested || !isConcreteEmail(requested.email)) return null;
+  const exact = ids.find((i) => i.email === requested.email);
+  if (exact) return { from: { email: exact.email, name: requested.name || exact.name }, ids };
+  const wild = catchAllOf(requested.email);
+  const catchAll = wild ? ids.find((i) => i.email === wild) : undefined;
+  if (!catchAll) return null;
+  // Exact mailbox ownership beats another user's `*@domain` catch-all on outbound too.
+  if ((await memberIds(env, requested.email)).length > 0) return null;
+  return { from: { email: requested.email, name: requested.name || catchAll.name }, ids };
 }
 
 /** Why a message with these bodies and files is past the Email Service's limit, if it is. */
@@ -782,11 +801,10 @@ export async function deliver(env: Env, u: Caller, msg: Outgoing, ctx?: Executio
     };
     const { id, threadId, attachments: storedAttachments } = await storeMessage(env, kept);
 
-    // Anyone you write to is screened in.
-    const ownEmails = new Set(ids.map((i) => i.email));
+    // Anyone you write to is screened in (except your own addresses, exact or catch-all).
     const uniqueRecipients = new Map<string, Address>();
     for (const r of [...to, ...cc, ...bcc]) {
-      if (!ownEmails.has(r.email) && !uniqueRecipients.has(r.email)) uniqueRecipients.set(r.email, r);
+      if (!matchIdentity(ids, r.email) && !uniqueRecipients.has(r.email)) uniqueRecipients.set(r.email, r);
     }
     const approveRecipients = async () => {
       if (!uniqueRecipients.size) return;
@@ -940,8 +958,16 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
         env.DB.prepare("SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.thread_id = ? AND m.user_id = ?").bind(id, u.id),
         env.DB.prepare(
           `SELECT m.reply_notes FROM mailboxes m JOIN mailbox_members mm ON mm.email = m.email
-           JOIN threads t ON lower(trim(t.to_address)) = m.email
-           WHERE t.id = ? AND t.user_id = ? AND mm.user_id = ? LIMIT 1`,
+           JOIN threads t ON (
+             m.email = lower(trim(t.to_address))
+             OR (
+               instr(lower(trim(t.to_address)), '@') > 1
+               AND m.email = '*@' || substr(lower(trim(t.to_address)), instr(lower(trim(t.to_address)), '@') + 1)
+             )
+           )
+           WHERE t.id = ? AND t.user_id = ? AND mm.user_id = ?
+           ORDER BY CASE WHEN m.email = lower(trim(t.to_address)) THEN 0 ELSE 1 END
+           LIMIT 1`,
         ).bind(id, u.id, u.id),
         ...threadDraftsStmts(env, u.id, id),
       ]);
@@ -1061,7 +1087,7 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
 
   if (method === "GET" && path === "/api/identities") {
     const ids = await identities(env, u.id);
-    return json({ identities: ids, default: ids[0] ?? null });
+    return json({ identities: ids, default: defaultIdentity(ids) });
   }
 
   if (method === "GET" && path === "/api/mailboxes") {
@@ -1075,7 +1101,7 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
     if (method === "PUT") {
       const body = await readJson<{ name?: unknown; screen?: unknown; position?: unknown; user?: unknown; reply_notes?: unknown }>(req);
       if (!body) return error("invalid JSON");
-      if (!EMAIL_RE.test(email)) return error("invalid email address");
+      if (!isValidMailboxAddress(email)) return error("invalid email address");
       if (body.name !== undefined && typeof body.name !== "string") return error("name must be a string");
       if (body.reply_notes !== undefined && typeof body.reply_notes !== "string") return error("reply_notes must be a string");
       const notes = typeof body.reply_notes === "string" ? body.reply_notes.replace(/\r\n?/g, "\n").trim() : undefined;
@@ -1158,9 +1184,9 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
       if (body.forward_to !== undefined) {
         if (typeof body.forward_to !== "string") return error("forward_to must be a string");
         const forward_to = normalizeEmail(body.forward_to);
-        if (forward_to && !EMAIL_RE.test(forward_to)) return error("forward_to must be an email address");
-        // Forwarding to an address this worker receives would route straight back here, forever.
-        if ((await memberIds(env, forward_to)).length) return error("forward_to cannot be a mailbox here");
+        if (forward_to && !isConcreteEmail(forward_to)) return error("forward_to must be an email address");
+        // Forwarding to an address this worker receives (exact or catch-all) would route straight back here, forever.
+        if (forward_to && (await matchingMemberIds(env, forward_to)).length) return error("forward_to cannot be a mailbox here");
         patch.forward_to = forward_to;
       }
       // A limit on someone's sending is the admin's to set, their own included; null is the default again.
@@ -1205,7 +1231,7 @@ async function users(env: Env, req: Request, url: URL): Promise<Response> {
       const name = typeof body?.name === "string" ? body.name.trim().toLowerCase() : "";
       if (!NAME_RE.test(name)) return error("name must be 1–32 lowercase letters, digits, - or _, starting with a letter or digit");
       const list = body?.mailboxes ?? [];
-      if (!Array.isArray(list) || list.some((e) => typeof e !== "string" || !EMAIL_RE.test(normalizeEmail(e)))) {
+      if (!Array.isArray(list) || list.some((e) => typeof e !== "string" || !isValidMailboxAddress(e))) {
         return error("mailboxes must be a list of email addresses");
       }
       const existing = await findUser(env, name);

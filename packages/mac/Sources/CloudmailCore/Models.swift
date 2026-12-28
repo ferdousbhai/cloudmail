@@ -507,6 +507,14 @@ public struct MailboxInfo: Codable, Identifiable, Hashable, Sendable {
         case replyNotes = "reply_notes"
     }
 
+    public init(email: String, name: String = "", screen: Bool = true, position: Int = 0, replyNotes: String = "") {
+        self.email = email
+        self.name = name
+        self.screen = screen
+        self.position = position
+        self.replyNotes = replyNotes
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         email = try c.decode(String.self, forKey: .email)
@@ -516,9 +524,35 @@ public struct MailboxInfo: Codable, Identifiable, Hashable, Sendable {
         replyNotes = try c.decodeIfPresent(String.self, forKey: .replyNotes) ?? ""
     }
 
+    public var isCatchAll: Bool {
+        let e = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard e.hasPrefix("*@") else { return false }
+        let domain = e.dropFirst(2)
+        return domain.count >= 3 && domain.contains(".") && !domain.contains("*") && !domain.contains(" ")
+            && !domain.hasPrefix(".") && !domain.hasSuffix(".")
+    }
+
     public var formattedAddress: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? email : "\(trimmed) <\(email)>"
+    }
+
+    public static func defaultConcrete(in mailboxes: [MailboxInfo]) -> MailboxInfo? {
+        mailboxes.first(where: { !$0.isCatchAll })
+    }
+
+    public static func matches(_ address: String, in mailboxes: [MailboxInfo]) -> Bool {
+        let e = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let at = e.lastIndex(of: "@"), !e.contains("*"), !e.contains(" "), at != e.startIndex else {
+            return false
+        }
+        let domain = String(e[e.index(after: at)...])
+        guard domain.contains(".") else { return false }
+        if mailboxes.contains(where: { $0.email.lowercased() == e }) {
+            return true
+        }
+        let wild = "*@\(domain)"
+        return mailboxes.contains(where: { $0.email.lowercased() == wild })
     }
 }
 

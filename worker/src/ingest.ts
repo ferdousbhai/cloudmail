@@ -1,7 +1,7 @@
 import PostalMime, { type Email } from "postal-mime";
 import { getDomain } from "tldts";
 import { deleteThread, type Folder, type NewAttachment, type NewMessage, senderStatus, setSenderStatus, storeMessage, type ThreadRef } from "./store";
-import { DEFAULT_SETTINGS, findMailbox, getSettings, type Mailbox, mailboxes, memberIds } from "./mailboxes";
+import { DEFAULT_SETTINGS, getSettings, type Mailbox, mailboxes, matchingMemberIds, matchMailbox, memberIds } from "./mailboxes";
 import { OWNER } from "./users";
 import { notifyWatchers } from "./watchers";
 import { type Address, flattenAddresses, messageIdList, normalizeEmail, normalizeMessageId, toArrayBuffer } from "./util";
@@ -9,9 +9,9 @@ import { type Address, flattenAddresses, messageIdList, normalizeEmail, normaliz
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const envelopeTo = normalizeEmail(message.to);
 
-  // Whose mail this is: every member of the recipient mailbox, each of whom keeps their own copy (with their own
-  // Screener decisions, labels and read state). An address routed here without a mailbox is the admin's.
-  const members = await memberIds(env, envelopeTo).catch(() => [] as string[]);
+  // Whose mail this is: every member of the exact mailbox (or its domain's `*@domain` catch-all), each of whom keeps
+  // their own copy (with their own Screener decisions, labels and read state). An address routed here without either is the admin's.
+  const members = await matchingMemberIds(env, envelopeTo).catch(() => [] as string[]);
   const userIds = members.length ? members : [OWNER];
 
   // Optional copies to other (verified) addresses, e.g. during migration: each member's own. Forward before touching raw.
@@ -175,7 +175,7 @@ async function sentReplyThreads(
   for (const row of rows) {
     const recips = [...(JSON.parse(row.to_json) as Address[]), ...(JSON.parse(row.cc_json) as Address[])];
     for (const r of recips) {
-      if (findMailbox(boxes, r.email) || orgDomain(r.email) !== fromOrg) continue;
+      if (matchMailbox(boxes, r.email) || orgDomain(r.email) !== fromOrg) continue;
       candidates.add(r.email);
       let list = byThread.get(row.thread_id);
       if (!list) {
@@ -230,7 +230,7 @@ async function ingest(
       : Promise.resolve(null);
   const from = flattenAddresses(parsed.from)[0] ?? { name: "", email: envelopeFrom };
   // Unknown recipients (e.g. a routing rule added without a mailbox entry) are screened.
-  const screened = findMailbox(boxes, envelopeTo)?.screen ?? true;
+  const screened = matchMailbox(boxes, envelopeTo)?.screen ?? true;
 
   const auth = authVerdict(parsed.headers);
   if (auth) auth.verified = isVerified(auth, from.email, envelopeFrom);
@@ -239,7 +239,9 @@ async function ingest(
   // message is taken as it comes.
   const spoofable = !!auth && !auth.verified;
 
-  const ownAddress = !!findMailbox(boxes, from.email);
+  // An exact mailbox belonging to another user is never treated as this user's own address, even if this user owns `*@domain`.
+  const fromMembers = await memberIds(env, from.email).catch(() => [] as string[]);
+  const ownAddress = fromMembers.length ? fromMembers.includes(userId) : !!matchMailbox(boxes, from.email);
   const [earlier, loadedStatus] = await Promise.all([findEarlier(), ownAddress ? Promise.resolve("approved" as const) : senderStatus(env, userId, from.email)]);
   let status = loadedStatus;
   // Mail claiming to be from one of your own addresses that isn't verified is forged: quarantine it

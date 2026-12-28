@@ -13,7 +13,7 @@ No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/
 
 - **Screener with sender auth**: first-time senders wait for Yes/No; people you email are auto-approved; `:direct` addresses (`support@`) skip screening. Unverified mail (failing DMARC, or aligned DKIM/SPF when no DMARC policy exists) cannot ride on an approval or join existing threads ([docs/screening.md](docs/screening.md)).
 - **Threads, stars, labels**: folders are `screener`, `inbox`, `archive`, and `blocked` (`sent` is a view), with Gmail-style stars and colored labels. Replies without threading headers join by subject if under 7 days old and the sender is already in the thread (never for lists/automated mail).
-- **Multi-domain & multi-user**: one inbox across domains; replies send from the receiving address. Admin can invite others (separate mail/Screener/settings, no Cloudflare account needed) and share role mailboxes like `support@`.
+- **Multi-domain, catch-all & multi-user**: one inbox across domains; add `*@domain.com` for unlimited addresses on any domain (replies send from the exact receiving address, exact mailboxes override catch-all). Admin can invite others (separate mail/Screener/settings, no Cloudflare account needed) and share role mailboxes like `support@`.
 - **Privacy**: remote images and tracking pixels stay blocked until requested.
 
 ## Install
@@ -108,7 +108,7 @@ cloudmail setup you@a.com support@a.com:direct hello@b.com
 - Existing MX records (Google Workspace, Fastmail, etc.) trigger a confirmation before replacement; `--forward-to old@example.com` keeps copies going to your old inbox during migration (disable with `cloudmail settings set forward-to ""`).
 - Sending adds SPF/DKIM and a `p=reject` DMARC record: configure SPF/DKIM for any other sender on that domain first.
 - `--dry-run` previews every step; re-running `setup` safely upgrades the Worker.
-- Add addresses later: `cloudmail mailbox add sales@a.com --route`.
+- Add addresses later: `cloudmail mailbox add sales@a.com --route`, or enable unlimited catch-all addresses on a domain with `cloudmail mailbox add '*@a.com' --route` (also works in `setup`, supports `:direct` and `--reply-notes`; exact mailboxes always take precedence over `*@domain`).
 - **Reply notes**: `cloudmail mailbox set support@a.com --reply-notes "Brief, warm. Sign off: Support."` (or `--reply-notes - < notes.txt`) attaches per-mailbox tone/signature/FAQ guidance returned by `thread read` for agents (never auto-appended).
 
 **For agents and scripts** (non-interactive when piped):

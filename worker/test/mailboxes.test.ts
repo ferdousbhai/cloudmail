@@ -83,3 +83,78 @@ test("reply notes are their mailbox's user's alone", async () => {
   expect((await api<Thread>(sam, "GET", `/api/threads/${his}`)).body.reply_notes).toBe("Short answers. — Sam");
   expect((await api(OWNER_TOKEN, "GET", `/api/threads/${his}`)).status).toBe(404);
 });
+
+test("catch-all *@domain receives and sends from any alias, respects exact-mailbox precedence, and prevents loops", async () => {
+  const sent: { from: { email: string; name?: string } }[] = [];
+  env = {
+    ...env,
+    EMAIL: {
+      send: async (msg: { from: { email: string; name?: string } }) => {
+        sent.push(msg);
+        return { messageId: `sent-${crypto.randomUUID()}@example.org` };
+      },
+    },
+  } as unknown as Env;
+
+  // Reject partial wildcards; accept *@domain.
+  expect((await api(OWNER_TOKEN, "PUT", "/api/mailboxes/foo*@example.org", {})).status).toBe(400);
+  expect((await api(OWNER_TOKEN, "PUT", "/api/mailboxes/*@*.org", {})).status).toBe(400);
+  const created = await api<{ mailbox: { email: string; screen: boolean } }>(OWNER_TOKEN, "PUT", "/api/mailboxes/*@example.org", {
+    name: "Alias",
+    screen: true,
+    reply_notes: "Domain default notes",
+  });
+  expect(created.status).toBe(200);
+  expect(created.body.mailbox).toMatchObject({ email: "*@example.org", screen: true });
+
+  // Give Sam an exact mailbox on the same domain.
+  const samInvite = await api<{ invite: { code: string } }>(OWNER_TOKEN, "POST", "/api/users", { name: "sam", mailboxes: ["sam@example.org"] });
+  const sam = (await api<{ token: string }>("", "POST", "/api/connect", { code: samInvite.body.invite.code })).body.token;
+
+  // Inbound to arbitrary alias lands with owner (screened, inherits catch-all reply_notes).
+  const aliasTid = await deliver("netflix@example.org", "billing@netflix.com", "Receipt");
+  const ownerThread = await api<{ thread: { folder: string; to_address: string }; reply_notes: string }>(OWNER_TOKEN, "GET", `/api/threads/${aliasTid}`);
+  expect(ownerThread.status).toBe(200);
+  expect(ownerThread.body.thread).toMatchObject({ folder: "screener", to_address: "netflix@example.org" });
+  expect(ownerThread.body.reply_notes).toBe("Domain default notes");
+  expect((await api(sam, "GET", `/api/threads/${aliasTid}`)).status).toBe(404);
+
+  // Inbound to Sam's exact mailbox goes ONLY to Sam (exact beats owner's *@example.org).
+  const samTid = await deliver("sam@example.org", "friend@example.net", "Hey Sam");
+  expect((await api(sam, "GET", `/api/threads/${samTid}`)).status).toBe(200);
+  expect((await api(OWNER_TOKEN, "GET", `/api/threads/${samTid}`)).status).toBe(404);
+
+  // Outbound: owner can send from any unused alias on example.org, inheriting catch-all display name.
+  const okSend = await api(OWNER_TOKEN, "POST", "/api/send", {
+    from: "netflix@example.org",
+    to: "billing@netflix.com",
+    subject: "Re: Receipt",
+    text: "Thanks",
+  });
+  expect(okSend.status).toBe(200);
+  expect(sent.at(-1)?.from).toEqual({ email: "netflix@example.org", name: "Alias" });
+
+  // Owner CANNOT send literally from *@example.org, and CANNOT spoof Sam's exact mailbox sam@example.org.
+  expect((await api(OWNER_TOKEN, "POST", "/api/send", { from: "*@example.org", to: "a@b.com", subject: "x", text: "y" })).status).toBe(400);
+  expect((await api(OWNER_TOKEN, "POST", "/api/send", { from: "sam@example.org", to: "a@b.com", subject: "x", text: "y" })).status).toBe(400);
+
+  // Default identity skips *@domain even if catch-all is first (position 0).
+  const onlyWild = await api<{ invite: { code: string } }>(OWNER_TOKEN, "POST", "/api/users", { name: "wild", mailboxes: ["*@wild.test"] });
+  const wildToken = (await api<{ token: string }>("", "POST", "/api/connect", { code: onlyWild.body.invite.code })).body.token;
+  const ids = await api<{ identities: { email: string }[]; default: { email: string } | null }>(wildToken, "GET", "/api/identities");
+  expect(ids.body.identities.map((i) => i.email)).toEqual(["*@wild.test"]);
+  expect(ids.body.default).toBeNull();
+  // Sending without explicit From is refused when only *@domain exists; explicit concrete alias works.
+  expect((await api(wildToken, "POST", "/api/send", { to: "a@b.com", subject: "x", text: "y" })).status).toBe(400);
+  expect((await api(wildToken, "POST", "/api/send", { from: "shop@wild.test", to: "a@b.com", subject: "x", text: "y" })).status).toBe(200);
+  expect(sent.at(-1)?.from.email).toBe("shop@wild.test");
+
+  // Loop protection: forward_to cannot point into a catch-all domain hosted here.
+  expect((await api(OWNER_TOKEN, "PATCH", "/api/settings", { forward_to: "copy@wild.test" })).status).toBe(400);
+
+  // Shared catch-all: sending from an alias syncs to the other member.
+  expect((await api(OWNER_TOKEN, "POST", "/api/mailboxes/*@wild.test/members", { user: "sam" })).status).toBe(200);
+  expect((await api(wildToken, "POST", "/api/send", { from: "deals@wild.test", to: "vendor@example.net", subject: "Shared deal", text: "Hi" })).status).toBe(200);
+  const samThreads = await api<{ threads: { subject: string }[] }>(sam, "GET", "/api/threads?folder=archive");
+  expect(samThreads.body.threads.some((t) => t.subject === "Shared deal")).toBe(true);
+});

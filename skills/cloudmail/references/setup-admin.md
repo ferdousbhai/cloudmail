@@ -21,7 +21,7 @@ Uses `npx cf` (discover other Cloudflare commands with `npx cf cli search "<task
 
 ## Ongoing admin
 
-- **Addresses & forwarding**: `cloudmail mailbox add sales@a.com --route`; `cloudmail settings set forward-to <addr>` (`""` disables; Cloudflare emails verification link); `cloudmail mailbox set <addr> --reply-notes "…"` (`-` reads stdin, `""` clears).
+- **Addresses & forwarding**: `cloudmail mailbox add sales@a.com --route`; catch-all unlimited addresses on a domain via `cloudmail mailbox add '*@a.com' --route` (exact mailboxes beat `*@domain` on both inbound and outbound; `--reply-notes` on `*@domain` applies as a fallback); `cloudmail settings set forward-to <addr>` (`""` disables; Cloudflare emails verification link); `cloudmail mailbox set <addr> --reply-notes "…"` (`-` reads stdin, `""` clears).
 - **Invite user**: 1) `cloudmail user invite sam --mailbox sam@b.com` (create user/mailbox before routing so mail never hits admin; 7-day single-use credential); 2) `cloudmail mailbox add sam@b.com --user sam --route` (same `blocked` checks); 3) optional `cloudmail settings set forward-to sam@old.com --user sam`; 4) they run `connect`. Re-invite with `cloudmail user invite sam` (keeps existing machines). Revoke with `cloudmail user revoke sam --yes [--purge]`. Send limits: `cloudmail user limit sam --per-hour N --per-day N` (`--reset` restores 50/hr, 300/day).
 - **Shared mailbox**: `cloudmail mailbox share support@a.com sam` / `mailbox unshare` / `mailbox list --all --json`.
 - **Labels, stars & raw**: `cloudmail starred --json`, `cloudmail label list|create|rename|color|delete|apply|remove|threads`, `cloudmail senders --json`, `cloudmail raw <mid>`.

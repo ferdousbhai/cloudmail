@@ -168,34 +168,59 @@ export async function provision(api: CfApi, plan: Plan): Promise<Outcome> {
       steps.push({ step: `Email Routing for ${domain}`, status: "done" });
     }
 
-    // 4. The address to this Worker: a rule of its own, as `cloudmail setup` makes.
-    type RoutingRule = { id: string; matchers?: { field?: string; value?: string }[]; actions?: { type?: string; value?: string[] }[] };
-    let rule: RoutingRule | undefined;
-    for (let page = 1; ; page++) {
-      const listed = must(await api("GET", `/zones/${zone.id}/email/routing/rules?per_page=${CF_PAGE_SIZE}&page=${page}`), `route ${plan.address}`);
-      const rules = (listed.result ?? []) as RoutingRule[];
-      rule = rules.find((r) => r.matchers?.[0]?.field === "to" && r.matchers[0].value?.toLowerCase() === plan.address);
-      if (rule || !hasNextPage(listed, rules.length, page, CF_PAGE_SIZE)) break;
-    }
-    const action = rule?.actions?.[0];
-    if (rule && action?.type === "worker" && action.value?.[0] === plan.worker) {
-      steps.push({ step: `route ${plan.address}`, status: "exists" });
-    } else if (rule) {
-      stop({
-        step: `route ${plan.address}`,
-        detail: `A rule already sends ${plan.address} to ${action?.type ?? "?"} ${(action?.value ?? []).join(", ")}. Delete it under Email Routing, then run setup again.`,
-        link: `https://dash.cloudflare.com/${acct}/${domain}/email/routing/routes`,
-      });
+    // 4. The address to this Worker: a catch-all rule for `*@domain`, or a literal rule of its own, as `cloudmail setup` makes.
+    type RoutingRule = { id?: string; enabled?: boolean; matchers?: { type?: string; field?: string; value?: string }[]; actions?: { type?: string; value?: string[] }[] };
+    if (plan.address.startsWith("*@")) {
+      const current = must(await api("GET", `/zones/${zone.id}/email/routing/rules/catch_all`), `route ${plan.address}`);
+      const rule = (current.result ?? null) as RoutingRule | null;
+      const action = rule?.actions?.[0];
+      if (rule?.enabled && action?.type === "worker" && action.value?.[0] === plan.worker) {
+        steps.push({ step: `route ${plan.address}`, status: "exists" });
+      } else if (rule?.enabled && action && action.type !== "drop") {
+        stop({
+          step: `route ${plan.address}`,
+          detail: `Catch-all on ${domain} already sends mail to ${action.type} ${(action.value ?? []).join(", ")}. Disable or delete it under Email Routing, then run setup again.`,
+          link: `https://dash.cloudflare.com/${acct}/${domain}/email/routing/routes`,
+        });
+      } else {
+        must(
+          await api("PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
+            matchers: [{ type: "all" }],
+            actions: [{ type: "worker", value: [plan.worker] }],
+            enabled: true,
+          }),
+          `route ${plan.address}`,
+        );
+        steps.push({ step: `route ${plan.address}`, status: "done" });
+      }
     } else {
-      must(
-        await api("POST", `/zones/${zone.id}/email/routing/rules`, {
-          matchers: [{ type: "literal", field: "to", value: plan.address }],
-          actions: [{ type: "worker", value: [plan.worker] }],
-          enabled: true,
-        }),
-        `route ${plan.address}`,
-      );
-      steps.push({ step: `route ${plan.address}`, status: "done" });
+      let rule: RoutingRule | undefined;
+      for (let page = 1; ; page++) {
+        const listed = must(await api("GET", `/zones/${zone.id}/email/routing/rules?per_page=${CF_PAGE_SIZE}&page=${page}`), `route ${plan.address}`);
+        const rules = (listed.result ?? []) as RoutingRule[];
+        rule = rules.find((r) => r.matchers?.[0]?.field === "to" && r.matchers[0].value?.toLowerCase() === plan.address);
+        if (rule || !hasNextPage(listed, rules.length, page, CF_PAGE_SIZE)) break;
+      }
+      const action = rule?.actions?.[0];
+      if (rule && action?.type === "worker" && action.value?.[0] === plan.worker) {
+        steps.push({ step: `route ${plan.address}`, status: "exists" });
+      } else if (rule) {
+        stop({
+          step: `route ${plan.address}`,
+          detail: `A rule already sends ${plan.address} to ${action?.type ?? "?"} ${(action?.value ?? []).join(", ")}. Delete it under Email Routing, then run setup again.`,
+          link: `https://dash.cloudflare.com/${acct}/${domain}/email/routing/routes`,
+        });
+      } else {
+        must(
+          await api("POST", `/zones/${zone.id}/email/routing/rules`, {
+            matchers: [{ type: "literal", field: "to", value: plan.address }],
+            actions: [{ type: "worker", value: [plan.worker] }],
+            enabled: true,
+          }),
+          `route ${plan.address}`,
+        );
+        steps.push({ step: `route ${plan.address}`, status: "done" });
+      }
     }
 
     // 5. Sending from the domain. Without it mail still comes in, so a refusal (the account's plan, say) is said and

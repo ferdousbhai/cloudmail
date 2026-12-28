@@ -1,7 +1,55 @@
 use std::path::PathBuf;
 
-use crate::Address;
 use crate::clock::{self, LocalTime};
+use crate::{Address, Identities};
+
+/// Whether a mailbox pattern is a domain catch-all (`*@domain.com`).
+pub fn is_catch_all(email: &str) -> bool {
+    let e = email.trim();
+    let Some(domain) = e.strip_prefix("*@") else {
+        return false;
+    };
+    !domain.is_empty()
+        && !domain.contains('*')
+        && !domain.contains('@')
+        && !domain.chars().any(char::is_whitespace)
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+/// Whether `email` is a concrete (non-wildcard) email address (`local@domain.tld`).
+pub fn is_concrete_email(email: &str) -> bool {
+    let e = email.trim();
+    !e.contains('*')
+        && !e.chars().any(char::is_whitespace)
+        && e.split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.contains('@') && domain.contains('.'))
+}
+
+/// Whether `email` matches an exact identity in `identities` or a `*@domain` catch-all in `identities`.
+pub fn identity_matches<S: AsRef<str>>(identities: &[S], email: &str) -> bool {
+    let e = email.trim().to_ascii_lowercase();
+    if !is_concrete_email(&e) {
+        return false;
+    }
+    if identities.iter().any(|o| o.as_ref().trim().eq_ignore_ascii_case(&e)) {
+        return true;
+    }
+    let Some((_, domain)) = e.rsplit_once('@') else {
+        return false;
+    };
+    let wild = format!("*@{domain}");
+    identities.iter().any(|o| o.as_ref().trim().eq_ignore_ascii_case(&wild))
+}
+
+/// The first concrete identity (never `*@domain`), preferring `default` when concrete.
+pub fn default_concrete_identity(ids: &Identities) -> Option<&Address> {
+    ids.default
+        .as_ref()
+        .filter(|a| !is_catch_all(&a.email))
+        .or_else(|| ids.identities.iter().find(|a| !is_catch_all(&a.email)))
+}
 
 /// Snapshot of local time so formatting a list of timestamps only asks the system clock once.
 #[derive(Clone, Copy)]
@@ -565,6 +613,43 @@ mod tests {
     fn quotes() {
         let q = quote("one\n\n> two", "Jane", 0);
         assert!(q.ends_with("> one\n>\n>> two\n"), "{q}");
+    }
+
+    #[test]
+    fn catch_all_identity_helpers() {
+        assert!(is_catch_all("*@example.org"));
+        assert!(!is_catch_all("me@example.org"));
+        assert!(!is_catch_all("*@*.org"));
+        assert!(is_concrete_email("me@example.org"));
+        assert!(!is_concrete_email("*@example.org"));
+        assert!(!is_concrete_email("foo*@example.org"));
+
+        let own = vec!["me@example.com", "*@example.org"];
+        assert!(identity_matches(&own, "me@example.com"));
+        assert!(identity_matches(&own, "netflix@example.org"));
+        assert!(!identity_matches(&own, "*@example.org"));
+        assert!(!identity_matches(&own, "other@example.com"));
+
+        let ids = Identities {
+            default: Some(Address {
+                name: None,
+                email: "*@example.org".into(),
+            }),
+            identities: vec![
+                Address {
+                    name: None,
+                    email: "*@example.org".into(),
+                },
+                Address {
+                    name: Some("Me".into()),
+                    email: "me@example.org".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            default_concrete_identity(&ids).map(|a| a.email.as_str()),
+            Some("me@example.org")
+        );
     }
 
     #[test]

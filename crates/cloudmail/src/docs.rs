@@ -275,6 +275,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         "mailbox add",
         &[
             "cloudmail mailbox add hi@example.com --name \"Jane Doe\"",
+            "cloudmail mailbox add '*@example.com' --route",
             "cloudmail mailbox add support@example.com --name \"Example Support\" --direct --route",
             "cloudmail mailbox add sam@example.net --user sam --route",
         ],
@@ -408,7 +409,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         "setup",
         &[
             "cloudmail setup hi@example.com",
-            "cloudmail setup hi@example.com support@example.com:direct --forward-to me@example.net",
+            "cloudmail setup hi@example.com '*@example.com' support@example.com:direct --forward-to me@example.net",
             "cloudmail setup hi@example.com --dry-run",
             "cloudmail setup hi@example.com --yes --account 0123456789abcdef0123456789abcdef --json",
         ],

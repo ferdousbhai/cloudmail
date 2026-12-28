@@ -2,7 +2,7 @@
  * Shared mailboxes (`cloudmail mailbox share`): what one member sends from one, the others see. Incoming mail needs
  * nothing here: ingest.ts stores a copy for every member, as it would for mail to two people here.
  */
-import { memberIds } from "./mailboxes";
+import { matchingMemberIds } from "./mailboxes";
 import { type NewMessage, storeMessage } from "./store";
 import { scheduleNotifyWatchers } from "./watchers";
 
@@ -16,7 +16,7 @@ import { scheduleNotifyWatchers } from "./watchers";
 export async function shareSent(env: Env, senderId: string, sent: NewMessage, ctx?: ExecutionContext): Promise<void> {
   let others: string[];
   try {
-    others = (await memberIds(env, sent.from.email)).filter((id) => id !== senderId);
+    others = (await matchingMemberIds(env, sent.from.email)).filter((id) => id !== senderId);
   } catch (err) {
     console.error("shared mailbox members", err);
     return;

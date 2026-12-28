@@ -904,7 +904,7 @@ pub fn build_reply(
     let latest = detail
         .reply_target()
         .ok_or_else(|| CliError::not_found("the thread has no messages"))?;
-    let is_own = |e: &str| own.iter().any(|o| o.eq_ignore_ascii_case(e));
+    let is_own = |e: &str| cloudmail_api::text::identity_matches(own, e);
 
     let to: Vec<String> = latest.reply_recipients().iter().map(|a| a.formatted()).collect();
     let cc: Vec<String> = if all {
@@ -988,14 +988,13 @@ pub(crate) fn reply_request(
             .map_err(CliError::from);
         Ok::<_, CliError>((detail?, ids?))
     })?;
-    let (identities, default) = (ids.identities, ids.default);
-    let own: Vec<String> = identities.iter().map(|i| i.email.to_ascii_lowercase()).collect();
+    let default_from = cloudmail_api::text::default_concrete_identity(&ids).map(|d| d.email.as_str());
+    let own: Vec<String> = ids.identities.iter().map(|i| i.email.to_ascii_lowercase()).collect();
     if let Some(f) = a.from
-        && !own.contains(&bare_email(f))
+        && !cloudmail_api::text::identity_matches(&own, &bare_email(f))
     {
         return Err(CliError::usage(format!("{f} is not one of your mailboxes")).hint("Try: cloudmail mailbox list"));
     }
-    let default_from = default.as_ref().map(|d| d.email.as_str());
     let (mut req, quoted) = build_reply(&detail, &own, default_from, a.all, a.from)?;
     let template = if a.no_quote {
         String::new()
@@ -1811,6 +1810,14 @@ mod tests {
     fn reply_all_excludes_own_addresses() {
         let own = vec!["hi@example.com".to_string(), "support@example.org".to_string()];
         let (req, _) = build_reply(&detail(), &own, None, true, None).unwrap();
+        assert_eq!(req.cc, vec!["Ops <ops@x.com>", "Ann <ann@x.com>"]);
+    }
+
+    #[test]
+    fn reply_uses_received_alias_under_catch_all_and_excludes_it_from_cc() {
+        let own = vec!["hi@example.com".to_string(), "*@example.org".to_string()];
+        let (req, _) = build_reply(&detail(), &own, Some("hi@example.com"), true, None).unwrap();
+        assert_eq!(req.from.as_deref(), Some("support@example.org"));
         assert_eq!(req.cc, vec!["Ops <ops@x.com>", "Ann <ann@x.com>"]);
     }
 

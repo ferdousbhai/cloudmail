@@ -73,16 +73,38 @@ struct ComposerSheet: View {
     private var fieldsSection: some View {
         VStack(spacing: 8) {
             if !store.mailboxes.isEmpty {
+                let concrete = store.mailboxes.filter { !$0.isCatchAll }
+                let catchAll = store.mailboxes.first(where: \.isCatchAll)
                 HStack {
                     Text("From:")
                         .frame(width: 60, alignment: .trailing)
                         .foregroundStyle(.secondary)
-                    Picker("", selection: $fromAddress) {
-                        ForEach(store.mailboxes) { mb in
-                            Text(mb.formattedAddress).tag(mb.email)
+                    if let catchAll {
+                        let domain = String(catchAll.email.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst(2))
+                        TextField("any@\(domain)", text: $fromAddress)
+                            .textFieldStyle(.plain)
+                        if !concrete.isEmpty {
+                            Menu {
+                                ForEach(concrete) { mb in
+                                    Button(mb.formattedAddress) {
+                                        fromAddress = mb.email
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
                         }
+                    } else {
+                        Picker("", selection: $fromAddress) {
+                            ForEach(concrete) { mb in
+                                Text(mb.formattedAddress).tag(mb.email)
+                            }
+                        }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
                     Spacer()
                 }
             }
@@ -200,7 +222,7 @@ struct ComposerSheet: View {
     }
 
     private func populateInitialState() {
-        fromAddress = store.mailboxes.first?.email ?? ""
+        fromAddress = MailboxInfo.defaultConcrete(in: store.mailboxes)?.email ?? ""
         switch mode {
         case .new(let payload):
             if let payload {
@@ -214,9 +236,10 @@ struct ComposerSheet: View {
             replyThreadID = detail.thread.id
             replyAll = all
             subject = detail.thread.displaySubject
-            if let toAddr = detail.thread.toAddress,
-               store.mailboxes.contains(where: { $0.email.caseInsensitiveCompare(toAddr) == .orderedSame }) {
-                fromAddress = toAddr
+            let candidates = [detail.thread.toAddress].compactMap { $0 }
+                + (detail.messages.last.map { ($0.to + $0.cc).map(\.email) } ?? [])
+            if let matched = candidates.first(where: { MailboxInfo.matches($0, in: store.mailboxes) }) {
+                fromAddress = matched
             }
         case .draft(let draft):
             existingDraftID = draft.id
@@ -243,6 +266,11 @@ struct ComposerSheet: View {
         }
     }
 
+    private var normalizedFrom: String? {
+        let trimmed = fromAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private func saveDraft() async {
         isBusy = true
         localError = nil
@@ -252,7 +280,7 @@ struct ComposerSheet: View {
             if let draftID = existingDraftID {
                 _ = try await store.client.editDraft(
                     id: draftID,
-                    from: fromAddress.isEmpty ? nil : fromAddress,
+                    from: normalizedFrom,
                     to: parseList(toField),
                     cc: parseList(ccField),
                     bcc: parseList(bccField),
@@ -262,7 +290,7 @@ struct ComposerSheet: View {
                 )
             } else {
                 let created = try await store.client.createDraft(
-                    from: fromAddress.isEmpty ? nil : fromAddress,
+                    from: normalizedFrom,
                     to: parseList(toField),
                     cc: parseList(ccField),
                     bcc: parseList(bccField),
@@ -291,7 +319,7 @@ struct ComposerSheet: View {
             if let draftID = existingDraftID {
                 _ = try await store.client.editDraft(
                     id: draftID,
-                    from: fromAddress.isEmpty ? nil : fromAddress,
+                    from: normalizedFrom,
                     to: parseList(toField),
                     cc: parseList(ccField),
                     bcc: parseList(bccField),
@@ -304,13 +332,13 @@ struct ComposerSheet: View {
                 _ = try await store.client.reply(
                     threadID: tid,
                     all: replyAll,
-                    from: fromAddress.isEmpty ? nil : fromAddress,
+                    from: normalizedFrom,
                     body: bodyText,
                     attachments: attachments
                 )
             } else {
                 _ = try await store.client.compose(
-                    from: fromAddress.isEmpty ? nil : fromAddress,
+                    from: normalizedFrom,
                     to: parseList(toField),
                     cc: parseList(ccField),
                     bcc: parseList(bccField),

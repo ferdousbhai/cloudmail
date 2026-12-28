@@ -227,4 +227,18 @@ final class ModelsAndBridgeTests: XCTestCase {
         let located = LiveCLIRunner.locateCLI(bundleURL: bundle, executableURL: nil, environment: [:])
         XCTAssertEqual(located, cli.path)
     }
+
+    func testCatchAllMailboxMatchingAndDefaultConcrete() {
+        let mailboxes = [
+            MailboxInfo(email: "*@example.org", name: "Alias"),
+            MailboxInfo(email: "me@example.com", name: "Me"),
+        ]
+        XCTAssertTrue(mailboxes[0].isCatchAll)
+        XCTAssertFalse(mailboxes[1].isCatchAll)
+        XCTAssertEqual(MailboxInfo.defaultConcrete(in: mailboxes)?.email, "me@example.com")
+        XCTAssertTrue(MailboxInfo.matches("netflix@example.org", in: mailboxes))
+        XCTAssertTrue(MailboxInfo.matches("me@example.com", in: mailboxes))
+        XCTAssertFalse(MailboxInfo.matches("*@example.org", in: mailboxes))
+        XCTAssertFalse(MailboxInfo.matches("other@example.com", in: mailboxes))
+    }
 }

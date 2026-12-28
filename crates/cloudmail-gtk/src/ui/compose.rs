@@ -16,6 +16,7 @@ const SAVE_AFTER: Duration = Duration::from_secs(2);
 struct Compose {
     window: gtk::Window,
     from: gtk::DropDown,
+    from_entry: gtk::Entry,
     from_emails: RefCell<Vec<String>>,
     to: gtk::Entry,
     cc: gtk::Entry,
@@ -141,13 +142,16 @@ fn open_with(ui: &Rc<Ui>, draft: Draft, fresh: bool) {
     };
 
     let from = gtk::DropDown::from_strings(&[]);
+    let from_entry = gtk::Entry::builder().visible(false).hexpand(true).build();
     let to = gtk::Entry::builder().text(&draft.to).build();
     omui::i18n::bind(&to, |to| to.set_placeholder_text(Some(&tr("name@example.com, …"))));
     let cc = gtk::Entry::builder().text(&draft.cc).build();
     let bcc = gtk::Entry::builder().text(&draft.bcc).build();
     let subject = gtk::Entry::builder().text(&draft.subject).build();
     // The captions are translated where `field` binds them; these calls name them for the catalog test.
-    field(0, caption("From"), from.upcast_ref());
+    let from_caption = field(0, caption("From"), from.upcast_ref());
+    from_entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[from_caption.upcast_ref()])]);
+    grid.attach(&from_entry, 1, 0, 1, 1);
     field(1, caption("To"), to.upcast_ref());
     field(2, caption("Cc"), cc.upcast_ref());
     // Bcc is shown when the message has it, so whoever it goes to is in the window; a message without it looks as
@@ -216,6 +220,7 @@ fn open_with(ui: &Rc<Ui>, draft: Draft, fresh: bool) {
     let c = Rc::new(Compose {
         window,
         from,
+        from_entry,
         from_emails: Default::default(),
         to,
         cc,
@@ -319,6 +324,17 @@ fn open_with(ui: &Rc<Ui>, draft: Draft, fresh: bool) {
     ));
 
     fill_from(&c, ui, draft.from.as_deref());
+    c.from_entry.connect_changed(clone!(
+        #[weak]
+        c,
+        move |_| {
+            if gtk::prelude::WidgetExt::is_visible(&c.from_entry)
+                && c.from_filled.borrow().as_deref() != from_now(&c).as_deref()
+            {
+                save_soon(&c);
+            }
+        }
+    ));
     if ui.identities.borrow().is_none()
         && let Some(client) = ui.client()
     {
@@ -417,13 +433,39 @@ fn open_with(ui: &Rc<Ui>, draft: Draft, fresh: bool) {
 fn fill_from(c: &Compose, ui: &Ui, wanted: Option<&str>) {
     let ids = ui.identities.borrow();
     let mut options: Vec<Address> = Vec::new();
+    let mut catch_all_domain: Option<String> = None;
     if let Some(ids) = ids.as_ref() {
         for a in ids.default.iter().chain(&ids.identities) {
+            if cloudmail_api::text::is_catch_all(&a.email) {
+                if catch_all_domain.is_none() {
+                    catch_all_domain = Some(a.email[2..].to_string());
+                }
+                continue;
+            }
             if !options.iter().any(|o| o.email.eq_ignore_ascii_case(&a.email)) {
                 options.push(a.clone());
             }
         }
     }
+    if let Some(domain) = catch_all_domain {
+        let initial = wanted
+            .map(str::trim)
+            .filter(|w| !w.is_empty() && !cloudmail_api::text::is_catch_all(w))
+            .map(str::to_string)
+            .or_else(|| options.first().map(|a| a.email.clone()));
+        c.from_entry.set_placeholder_text(Some(&format!("any@{domain}")));
+        let next_text = initial.as_deref().unwrap_or("");
+        if c.from_entry.text().as_str() != next_text {
+            c.from_entry.set_text(next_text);
+        }
+        c.from.set_visible(false);
+        c.from_entry.set_visible(true);
+        *c.from_filled.borrow_mut() = c.from_opened.borrow().clone().or(initial);
+        *c.from_emails.borrow_mut() = options.into_iter().map(|a| a.email).collect();
+        return;
+    }
+    c.from_entry.set_visible(false);
+    c.from.set_visible(true);
     // Before your mailboxes load, show the wanted address alone; after, only mailboxes can send.
     if let Some(w) = wanted.filter(|w| !w.is_empty())
         && options.is_empty()
@@ -469,6 +511,11 @@ fn relabel(c: &Compose) {
 }
 
 fn from_now(c: &Compose) -> Option<String> {
+    if gtk::prelude::WidgetExt::is_visible(&c.from_entry) {
+        let t = c.from_entry.text();
+        let trimmed = t.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
     c.from_emails.borrow().get(c.from.selected() as usize).cloned()
 }
 

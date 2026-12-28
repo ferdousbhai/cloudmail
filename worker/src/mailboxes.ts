@@ -1,6 +1,50 @@
 import { OWNER } from "./users";
 import { type Address, normalizeEmail } from "./util";
 
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/** Whether a mailbox address is a domain catch-all (`*@domain.com`). */
+export function isCatchAll(email: string): boolean {
+  const e = normalizeEmail(email);
+  return e.startsWith("*@") && EMAIL_RE.test(e) && !e.slice(2).includes("*");
+}
+
+/** The catch-all mailbox key (`*@domain.com`) for a concrete email address, or null if not concrete. */
+export function catchAllOf(email: string): string | null {
+  const e = normalizeEmail(email);
+  if (!isConcreteEmail(e)) return null;
+  const at = e.lastIndexOf("@");
+  return `*@${e.slice(at + 1)}`;
+}
+
+/** Whether `email` is a concrete (non-wildcard) email address that can send or receive mail. */
+export function isConcreteEmail(email: string): boolean {
+  const e = normalizeEmail(email);
+  return EMAIL_RE.test(e) && !e.includes("*");
+}
+
+/** Whether `email` is a valid mailbox entry: a concrete address or a domain catch-all (`*@domain.com`). */
+export function isValidMailboxAddress(email: string): boolean {
+  const e = normalizeEmail(email);
+  if (!EMAIL_RE.test(e)) return false;
+  if (!e.includes("*")) return true;
+  return e.startsWith("*@") && !e.slice(2).includes("*");
+}
+
+/** The first concrete identity (never `*@domain`), or null when none exists. */
+export function defaultIdentity<T extends { email: string }>(list: T[]): T | null {
+  return list.find((i) => !isCatchAll(i.email)) ?? null;
+}
+
+/** Whether `email` matches an exact entry in `list` or a catch-all `*@domain` entry in `list`. */
+export function matchIdentity<T extends { email: string }>(list: T[], email: string): T | undefined {
+  const e = normalizeEmail(email);
+  const exact = list.find((m) => m.email === e);
+  if (exact) return exact;
+  const wild = catchAllOf(e);
+  return wild ? list.find((m) => m.email === wild) : undefined;
+}
+
 export interface Mailbox extends Address {
   screen: boolean;
   /** Where it comes in its user's list: their first is their default From. */
@@ -70,7 +114,7 @@ export async function allMailboxes(env: Env): Promise<Mailbox[]> {
   return rows.results.map(toMailbox);
 }
 
-/** Who a mailbox belongs to (users.id), the first member first; nobody for an address that isn't one. */
+/** Who an exact mailbox belongs to (users.id), the first member first; nobody for an address that isn't one. */
 export async function memberIds(env: Env, email: string): Promise<string[]> {
   const rows = await env.DB.prepare("SELECT user_id FROM mailbox_members WHERE email = ? ORDER BY created_at, rowid")
     .bind(normalizeEmail(email))
@@ -78,9 +122,22 @@ export async function memberIds(env: Env, email: string): Promise<string[]> {
   return rows.results.map((r) => r.user_id);
 }
 
+/** Who receives or owns mail for `email`: exact mailbox members first, else its domain's `*@domain` catch-all members. */
+export async function matchingMemberIds(env: Env, email: string): Promise<string[]> {
+  const exact = await memberIds(env, email);
+  if (exact.length) return exact;
+  const wild = catchAllOf(email);
+  return wild ? memberIds(env, wild) : [];
+}
+
 export function findMailbox(list: Mailbox[], email: string): Mailbox | undefined {
   const e = normalizeEmail(email);
   return list.find((m) => m.email === e);
+}
+
+/** Matches an exact mailbox first, then a `*@domain` catch-all mailbox when `email` is concrete. */
+export function matchMailbox(list: Mailbox[], email: string): Mailbox | undefined {
+  return matchIdentity(list, email);
 }
 
 /**
@@ -119,12 +176,14 @@ export async function upsertMailbox(
       stmts.push(env.DB.prepare("UPDATE mailbox_members SET position = ? WHERE email = ? AND user_id = ?").bind(position, email, input.userId));
     }
   } else {
-    const previous = members[0] ?? row?.user_id ?? OWNER;
+    const wild = !row && !isCatchAll(email) ? catchAllOf(email) : null;
+    const catchAllMembers = wild ? await memberIds(env, wild) : [];
+    const previous = members[0] ?? row?.user_id ?? (catchAllMembers.length === 1 ? catchAllMembers[0] : OWNER);
     stmts.push(
       env.DB.prepare("DELETE FROM mailbox_members WHERE email = ?").bind(email),
       env.DB.prepare("INSERT INTO mailbox_members (email, user_id, position, created_at) VALUES (?, ?, ?, ?)").bind(email, input.userId, position ?? 0, now),
     );
-    if (previous !== input.userId) {
+    if (!isCatchAll(email) && previous !== input.userId) {
       const moved = "SELECT id FROM threads WHERE user_id = ? AND to_address = ?";
       stmts.push(
         env.DB.prepare(`UPDATE messages SET user_id = ? WHERE thread_id IN (${moved})`).bind(input.userId, previous, email),
@@ -208,10 +267,17 @@ export async function updateSettings(env: Env, userId: string, patch: SettingsPa
   return getSettings(env, userId);
 }
 
-/** Whether any user forwards a copy of their mail to this address. */
+/** Whether any user forwards a copy of their mail to this address (or, for `*@domain`, any address on that domain). */
 export async function isForwardTarget(env: Env, email: string): Promise<boolean> {
+  const e = normalizeEmail(email);
+  if (isCatchAll(e)) {
+    const suffix = e.slice(1); // "@domain"
+    const rows = await env.DB.prepare("SELECT value FROM settings WHERE key = 'forward_to' AND value != ''")
+      .all<{ value: string }>();
+    return rows.results.some((r) => normalizeEmail(r.value).endsWith(suffix));
+  }
   const row = await env.DB.prepare("SELECT 1 AS hit FROM settings WHERE key = 'forward_to' AND value = ? LIMIT 1")
-    .bind(normalizeEmail(email))
+    .bind(e)
     .first<{ hit: number }>();
   return !!row;
 }

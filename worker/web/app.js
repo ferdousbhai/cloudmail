@@ -2251,10 +2251,39 @@ function signedOut() {
  */
 let C = null;
 
+/** @param {string} e */
+function isCatchAll(e) {
+  return (e || "").trim().toLowerCase().startsWith("*@");
+}
+
+/** @param {string} email */
+function matchIdentity(email) {
+  const e = (email || "").trim().toLowerCase();
+  if (!e || !e.includes("@") || e.includes("*")) return null;
+  const exact = S.identities.find((i) => i.email.toLowerCase() === e);
+  if (exact) return exact;
+  const domain = e.slice(e.lastIndexOf("@") + 1);
+  return S.identities.find((i) => i.email.toLowerCase() === `*@${domain}`) ?? null;
+}
+
+function defaultIdentity() {
+  return S.identities.find((i) => !isCatchAll(i.email)) ?? null;
+}
+
+/** @param {string} email */
+function identityAddress(email) {
+  const m = matchIdentity(email);
+  if (!m) return "";
+  return addr({ name: m.name, email: isCatchAll(m.email) ? email.trim().toLowerCase() : m.email });
+}
+
 /** @param {any} init */
 function openCompose(init) {
   if (C) closeCompose();
-  const fallback = S.identities[0] ? addr(S.identities[0]) : "";
+  const concreteIds = S.identities.filter((i) => !isCatchAll(i.email));
+  const catchAlls = S.identities.filter((i) => isCatchAll(i.email));
+  const def = concreteIds[0];
+  const fallback = def ? addr(def) : "";
   /** @param {any} v */
   const list = (v) => (Array.isArray(v) ? v.map((/** @type {any} */ a) => (typeof a === "string" ? a : addr(a))).join(", ") : (v ?? ""));
   const c = {
@@ -2298,22 +2327,46 @@ function openCompose(init) {
       name === "to" ? h("button", { class: "link", onclick: () => ((c.showCc = !c.showCc), (ccRows.hidden = !c.showCc)) }, "Cc Bcc") : null,
     );
   const ccRows = h("div", { hidden: !c.showCc }, field("cc", "Cc"), field("bcc", "Bcc"));
-  const fromField = h(
-    "div",
-    { class: "field" },
-    h("label", { for: "c-from" }, "From"),
-    h(
-      "select",
-      {
-        id: "c-from",
-        onchange: (/** @type {any} */ e) => {
-          c.from = e.target.value;
-          changed();
-        },
-      },
-      S.identities.map((i) => h("option", { value: addr(i), selected: addr(i) === c.from || i.email === c.from || c.from.includes(`<${i.email}>`) }, addr(i))),
-    ),
-  );
+  const fromField = catchAlls.length
+    ? h(
+        "div",
+        { class: "field" },
+        h("label", { for: "c-from" }, "From"),
+        h("input", {
+          id: "c-from",
+          list: concreteIds.length ? "c-from-list" : undefined,
+          value: c.from,
+          placeholder: `any@${catchAlls[0].email.slice(2)}`,
+          autocomplete: "email",
+          oninput: (/** @type {any} */ e) => {
+            c.from = e.target.value;
+            changed();
+          },
+        }),
+        concreteIds.length
+          ? h(
+              "datalist",
+              { id: "c-from-list" },
+              concreteIds.map((i) => h("option", { value: addr(i) })),
+            )
+          : null,
+      )
+    : h(
+        "div",
+        { class: "field" },
+        h("label", { for: "c-from" }, "From"),
+        h(
+          "select",
+          {
+            id: "c-from",
+            onchange: (/** @type {any} */ e) => {
+              c.from = e.target.value;
+              changed();
+            },
+          },
+          concreteIds.map((i) => h("option", { value: addr(i), selected: addr(i) === c.from || i.email === c.from || c.from.includes(`<${i.email}>`) }, addr(i))),
+        ),
+      );
   const text = h("textarea", {
     "aria-label": "Message",
     placeholder: "Write…",
@@ -2358,7 +2411,7 @@ function openCompose(init) {
       c.status,
       h("button", { class: "tool", onclick: () => closeCompose(), title: "Close, keeping the draft (Esc)", "aria-label": "Close" }, icon("x")),
     ),
-    S.identities.length > 1 ? fromField : null,
+    catchAlls.length || concreteIds.length > 1 ? fromField : null,
     field("to", "To"),
     ccRows,
     field("subject", "Subject"),
@@ -2592,18 +2645,19 @@ async function openDraft(id) {
 function reply(all) {
   if (!S.open) return;
   const { thread, messages } = S.open;
-  const mine = new Set(S.identities.map((i) => i.email));
   const m = [...messages].reverse().find((x) => !x.outgoing) ?? messages[messages.length - 1];
   /** @type {{name: string, email: string}[]} */
   const to = m.outgoing ? m.to : m.reply_to.length ? m.reply_to : [m.from];
   const seen = new Set(to.map((a) => a.email));
-  const cc = all ? [...m.to, ...m.cc].filter((a) => !mine.has(a.email) && !seen.has(a.email) && (seen.add(a.email), true)) : [];
-  // From the address it was sent to.
-  const id =
-    S.identities.find((i) => [...m.to, ...m.cc].some((a) => a.email === i.email)) ?? S.identities.find((i) => i.email === thread.to_address) ?? S.identities[0];
+  const cc = all ? [...m.to, ...m.cc].filter((a) => !matchIdentity(a.email) && !seen.has(a.email) && (seen.add(a.email), true)) : [];
+  // From the address it was sent to (exact mailbox, or any concrete address on a `*@domain` catch-all).
+  const candidate =
+    [thread.to_address, ...m.to.map((a) => a.email), ...m.cc.map((a) => a.email)].find((e) => e && matchIdentity(e)) ?? "";
+  const def = defaultIdentity();
+  const from = (candidate && identityAddress(candidate)) || (def ? addr(def) : "");
   const quoted = (m.text ?? "").trimEnd().split("\n").map((/** @type {string} */ l) => `> ${l}`).join("\n");
   openCompose({
-    from: id ? addr(id) : "",
+    from,
     to,
     cc,
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
@@ -2623,13 +2677,14 @@ async function forward(all) {
   const { thread, messages } = S.open;
   const last = messages[messages.length - 1];
   if (!last) return;
-  const id = S.identities.find((i) => i.email === thread.to_address) ?? S.identities[0];
+  const def = defaultIdentity();
+  const from = (thread.to_address && identityAddress(thread.to_address)) || (def ? addr(def) : "");
   try {
     const { draft } = await api("/api/drafts", {
       method: "POST",
       body: {
         ...(all ? { forward_thread_id: thread.id } : { forward_message_id: last.id }),
-        from: id ? addr(id) : "",
+        from,
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     });

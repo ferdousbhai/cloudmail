@@ -4082,7 +4082,7 @@ impl Ui {
     fn default_email(&self) -> Option<String> {
         let ids = self.identities.borrow();
         let ids = ids.as_ref()?;
-        ids.default.as_ref().or(ids.identities.first()).map(|a| a.email.clone())
+        cloudmail_api::text::default_concrete_identity(ids).map(|a| a.email.clone())
     }
 
     /// Your mailboxes (lowercased): the addresses the worker lets you send from.
@@ -4116,12 +4116,13 @@ impl Ui {
             let current = self.current.borrow();
             let Some(detail) = current.as_ref() else { return };
             let Some(msg) = detail.reply_target() else { return };
+            let own: Vec<String> = self.mailboxes().into_iter().collect();
             let mine = self.my_addresses();
+            let is_mine = |email: &str| {
+                mine.contains(&email.to_ascii_lowercase()) || cloudmail_api::text::identity_matches(&own, email)
+            };
             let primary = msg.reply_recipients();
-            let others: Vec<_> = primary
-                .iter()
-                .filter(|a| !mine.contains(&a.email.to_ascii_lowercase()))
-                .collect();
+            let others: Vec<_> = primary.iter().filter(|a| !is_mine(&a.email)).collect();
             let primary = if others.is_empty() {
                 primary.iter().collect()
             } else {
@@ -4138,22 +4139,21 @@ impl Ui {
                 msg.to
                     .iter()
                     .chain(&msg.cc)
-                    .filter(|a| seen.insert(a.email.to_ascii_lowercase()))
+                    .filter(|a| !is_mine(&a.email) && seen.insert(a.email.to_ascii_lowercase()))
                     .map(|a| a.formatted())
                     .collect()
             } else {
                 Vec::new()
             };
             let text = msg.plain_text();
-            // Reply from the mailbox the thread came to; an address routed here without a mailbox
-            // can't send, so fall back to one of yours the message was sent to, else the default.
-            let mailboxes = self.mailboxes();
+            // Reply from the mailbox (or catch-all alias) the thread came to; an address routed here
+            // without a matching mailbox can't send, so fall back to one of yours it was sent to, else the default.
             let from = detail
                 .thread
                 .to_address
                 .iter()
                 .chain(msg.to.iter().chain(&msg.cc).map(|a| &a.email))
-                .find(|e| mailboxes.contains(&e.to_ascii_lowercase()))
+                .find(|e| cloudmail_api::text::identity_matches(&own, e))
                 .cloned();
             Draft {
                 to: to.join(", "),

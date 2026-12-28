@@ -280,13 +280,11 @@ pub fn forward(ctx: &Ctx, a: &ForwardArgs) -> CliResult {
         let detail = client.thread(&a.id).map_err(missing("thread", &a.id, hint))?;
         if from.is_none()
             && let Some(to) = &detail.thread.to_address
-            && client
-                .identities()?
-                .identities
-                .iter()
-                .any(|i| i.email.eq_ignore_ascii_case(to))
         {
-            from = Some(to.clone());
+            let own: Vec<String> = client.identities()?.identities.into_iter().map(|i| i.email).collect();
+            if cloudmail_api::text::identity_matches(&own, to) {
+                from = Some(to.clone());
+            }
         }
         if a.all {
             (None, Some(a.id.clone()))

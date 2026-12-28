@@ -14,6 +14,7 @@
  */
 import { handleApi, MAX_PAGE_LIMIT } from "./api";
 import { forwardDate } from "./forward";
+import { matchIdentity } from "./mailboxes";
 import { isAccessToken, oauthCaller, unauthorized } from "./oauth";
 import { authenticate, type Caller } from "./users";
 import { type Address, byteLength, htmlToText } from "./util";
@@ -660,7 +661,7 @@ const enc = encodeURIComponent;
 const THREAD_ID: Prop = { type: "string", description: "The thread's ID (t_…)." };
 const DRAFT_ID: Prop = { type: "string", description: "The draft's ID (d_…)." };
 const ADDRESSES = (what: string): Prop => ({ type: "array", items: { type: "string" }, maxItems: 50, description: `${what}: addresses, "Name <a@example.com>" or "a@example.com".` });
-const FROM: Prop = { type: "string", description: "One of the person's own addresses (list_mailboxes); their first when left out." };
+const FROM: Prop = { type: "string", description: "One of the person's own addresses (list_mailboxes), or any address on a catch-all domain (*@domain); their first concrete address when left out." };
 const LIMIT: Prop = { type: "integer", minimum: 1, maximum: MAX_PAGE_LIMIT, default: 25, description: "How many threads, at most." };
 const BEFORE: Prop = { type: "integer", description: "To page on: the next_before of the page before." };
 const CURSOR: Prop = { type: "string", description: "To page on in drafts: the next_cursor of the page before." };
@@ -986,18 +987,18 @@ export const TOOLS: Tool[] = [
       const target = [...t.messages].reverse().find((m) => !m.outgoing) ?? t.messages[t.messages.length - 1];
       if (!target) throw new ToolError("the thread has no messages");
       const { identities } = await api<{ identities: Address[] }>(c, "GET", "/api/identities");
-      const own = new Set(identities.map((i) => i.email.toLowerCase()));
+      const isOwn = (email: string) => !!matchIdentity(identities, email);
       const to = target.outgoing ? target.to : target.reply_to.length ? target.reply_to : [target.from];
       const seen = new Set(to.map((x) => x.email.toLowerCase()));
       const cc = a.reply_all
         ? [...target.to, ...target.cc].filter((x) => {
             const e = x.email.toLowerCase();
-            if (own.has(e) || seen.has(e)) return false;
+            if (isOwn(e) || seen.has(e)) return false;
             seen.add(e);
             return true;
           })
         : [];
-      const mailbox = t.thread.to_address && own.has(t.thread.to_address.toLowerCase()) ? t.thread.to_address : "";
+      const mailbox = t.thread.to_address && isOwn(t.thread.to_address) ? t.thread.to_address : "";
       const subject = target.subject.trim() || "(no subject)";
       const r = await api<{ draft: Draft }>(c, "POST", "/api/drafts", {
         from: a.from ?? mailbox,
@@ -1067,7 +1068,7 @@ export const TOOLS: Tool[] = [
   {
     name: "list_mailboxes",
     title: "List your addresses",
-    description: "The person's own addresses, which mail comes to and can be sent from (the first is the default From), each with its reply_notes for whoever writes from it.",
+    description: "The person's own addresses (including any `*@domain` catch-all allowing any address on that domain), which mail comes to and can be sent from (the first concrete address is the default From), each with its reply_notes for whoever writes from it.",
     inputSchema: schema({}),
     annotations: READ,
     async run(c) {

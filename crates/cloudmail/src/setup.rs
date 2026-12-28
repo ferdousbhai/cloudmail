@@ -360,6 +360,19 @@ pub struct Rule {
     pub action: String,
 }
 
+/// Parses `cf email-routing rules catch-all get`, returning `(enabled, action)` where `action` is
+/// `worker:<name>`, `forward:<address>`, `drop:`, etc.
+pub fn parse_catch_all(output: &str) -> Option<(bool, String)> {
+    let v = first_json(output)?;
+    let text = |v: &Value| match v {
+        Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+        v => v.as_str().unwrap_or_default().to_string(),
+    };
+    let a = &v["actions"][0];
+    let action = format!("{}:{}", text(&a["type"]), text(&a["value"]));
+    Some((v["enabled"] == true, action))
+}
+
 /// Rules in `cf email-routing rules list-account`, flattened to their first matcher and action.
 pub fn parse_rules(output: &str) -> Vec<Rule> {
     let text = |v: &Value| match v {
@@ -451,14 +464,16 @@ pub fn domain_of(email: &str) -> Option<&str> {
     email.rsplit_once('@').map(|(_, d)| d).filter(|d| d.contains('.'))
 }
 
-/// Parses `address` or `address:direct` / `address:screen`.
+/// Parses `address` or `address:direct` / `address:screen`, including `*@domain` catch-alls.
 pub fn parse_mailbox_spec(spec: &str) -> CliResult<(String, bool)> {
     let (addr, mode) = match spec.rsplit_once(':') {
         Some((a, m)) if !m.contains('@') => (a, Some(m)),
         _ => (spec, None),
     };
     let addr = addr.trim().to_ascii_lowercase();
-    if domain_of(&addr).is_none() || addr.starts_with('@') {
+    let valid_wild = cloudmail_api::text::is_catch_all(&addr) && domain_of(&addr).is_some();
+    let valid_concrete = cloudmail_api::text::is_concrete_email(&addr) && domain_of(&addr).is_some();
+    if !valid_wild && !valid_concrete {
         return Err(CliError::usage(format!("not an email address: {spec}")));
     }
     let screen = match mode {
@@ -1041,6 +1056,61 @@ pub fn route_address(
     }
     sending_zones.push(domain.clone());
 
+    let target = format!("worker:{worker}");
+    let step = format!("route {address}");
+    let outcome = |status: &str, detail: String| RouteOutcome {
+        address: address.into(),
+        status: status.into(),
+        detail,
+    };
+    if cloudmail_api::text::is_catch_all(address) {
+        let current = w
+            .probe(&["email-routing", "rules", "catch-all", "get", "-z", &zone])
+            .ok()
+            .and_then(|o| parse_catch_all(&o));
+        let (status, detail) = match current {
+            Some((true, ref action)) if action == &target => {
+                w.record(&step, "exists", None, Some(target.clone()));
+                return Ok(outcome("exists", target));
+            }
+            Some((true, ref action))
+                if !action.starts_with("drop:")
+                    && !consent(
+                        w,
+                        yes,
+                        &format!("Catch-all on {domain} is routed to {action}. Send it to Cloudmail instead?"),
+                    ) =>
+            {
+                return Ok(blocked(
+                    w,
+                    address,
+                    format!("catch-all on {domain} is routed to {action}"),
+                ));
+            }
+            Some((true, action)) if !action.starts_with("drop:") => ("updated", format!("was {action}")),
+            _ => ("updated", target),
+        };
+        let matchers = json!([{ "type": "all" }]).to_string();
+        let actions = json!([{ "type": "worker", "value": [worker] }]).to_string();
+        w.mutate(
+            &step,
+            &[
+                "email-routing",
+                "rules",
+                "catch-all",
+                "update",
+                "-z",
+                &zone,
+                "--matchers",
+                &matchers,
+                "--actions",
+                &actions,
+                "--enabled",
+            ],
+        )?;
+        return Ok(outcome(if w.dry_run { "planned" } else { status }, detail));
+    }
+
     let rules = paginate_cf(
         |per_page, page| {
             w.probe(&[
@@ -1057,14 +1127,7 @@ pub fn route_address(
         },
         parse_rules,
     )?;
-    let target = format!("worker:{worker}");
     let matcher = format!("to:{address}");
-    let step = format!("route {address}");
-    let outcome = |status: &str, detail: String| RouteOutcome {
-        address: address.into(),
-        status: status.into(),
-        detail,
-    };
     let (verb, id, status, detail) = match rules.iter().find(|r| r.matcher.eq_ignore_ascii_case(&matcher)) {
         Some(r) if r.action == target => {
             w.record(&step, "exists", None, Some(target.clone()));
@@ -1901,6 +1964,24 @@ mod tests {
             parse_mailbox_spec("support@example.com:direct").unwrap(),
             ("support@example.com".into(), false)
         );
+        assert_eq!(
+            parse_mailbox_spec("*@Example.com").unwrap(),
+            ("*@example.com".into(), true)
+        );
+        assert_eq!(
+            parse_mailbox_spec("*@example.com:direct").unwrap(),
+            ("*@example.com".into(), false)
+        );
+        assert!(parse_mailbox_spec("foo*@example.com").is_err());
+        assert!(parse_mailbox_spec("*@*.com").is_err());
+        assert_eq!(
+            parse_catch_all(r#"{"enabled": true, "actions": [{"type": "worker", "value": ["cloudmail"]}]}"#),
+            Some((true, "worker:cloudmail".into()))
+        );
+        assert_eq!(
+            parse_catch_all(r#"{"enabled": false, "actions": [{"type": "drop"}]}"#),
+            Some((false, "drop:".into()))
+        );
         assert!(parse_mailbox_spec("nope").is_err());
         assert!(parse_mailbox_spec("a@b.com:weird").is_err());
     }
@@ -2315,6 +2396,65 @@ esac
             "verified page-2 destination should not be marked pending: {steps:?}"
         );
 
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn route_address_updates_catch_all_rule_for_wildcard_mailbox() {
+        let dir = worker_dir("setup-catch-all");
+        let cf = dir.join("fake-cf");
+        let log = dir.join("calls.log");
+        std::fs::write(
+            &cf,
+            format!(
+                r#"#!/bin/sh
+echo "$@" >> "{}"
+case "$1 $2 $3 $4" in
+  'zones list --name example.com')
+    echo '[{{"id":"z1","name":"example.com","status":"active"}}]'
+    exit 0 ;;
+  'email-routing settings get -z')
+    echo '{{"enabled":true}}'
+    exit 0 ;;
+  'email-sending subdomains list -z')
+    echo '[{{"name":"example.com","enabled":true}}]'
+    exit 0 ;;
+  'email-routing rules catch-all get')
+    echo '{{"enabled":false,"actions":[{{"type":"drop"}}]}}'
+    exit 0 ;;
+  'email-routing rules catch-all update')
+    echo '{{"enabled":true,"actions":[{{"type":"worker","value":["cloudmail"]}}]}}'
+    exit 0 ;;
+  *) exit 1 ;;
+esac
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cf, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+        let cf_cmd = format!("sh {}", cf.display());
+        let mut w = Cf::new(&cf_cmd, dir.clone(), false, false);
+        let outcome = route_address(
+            &mut w,
+            "*@example.com",
+            "cloudmail",
+            false,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(outcome.status, "updated");
+        assert_eq!(outcome.detail, "worker:cloudmail");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("email-routing rules catch-all get -z z1"), "{calls}");
+        assert!(
+            calls.contains("email-routing rules catch-all update -z z1")
+                && calls.contains("--enabled")
+                && calls.contains("cloudmail"),
+            "{calls}"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }
