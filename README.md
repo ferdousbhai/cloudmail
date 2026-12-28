@@ -1,10 +1,10 @@
 # Cloudmail
 
-Private custom-domain email with a HEY-style **Screener**, native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit on Apple Silicon macOS), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account without a mail server, IMAP, or third-party mail provider.
+Unlimited custom-domain email (`*@domain.com`) with a HEY-style **Screener**, web PWA, remote MCP server, CLI, and native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit beta on Apple Silicon macOS), running in your own Cloudflare account with no mail server, IMAP, or third-party mail provider ($0/mo to receive; ~$5/mo Cloudflare Workers Paid to send).
 
-No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures it from a browser ([guide](docs/deploy.md)).
+**Fastest start (any OS, no terminal):** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures your domains, web PWA, and remote MCP from a browser ([guide](docs/deploy.md)).
 
-<sub>Not affiliated with [maillab/cloud-mail](https://github.com/maillab/cloud-mail) or [CloudMailin](https://www.cloudmailin.com).</sub>
+<sub>Not affiliated with [maillab/cloud-mail](https://github.com/maillab/cloud-mail) or [CloudMailin](https://www.cloudmailin.com). Want a hosted 1-click control plane with managed updates? Upvote [issue #15](https://github.com/ferdousbhai/cloudmail/issues/15).</sub>
 
 <p align="center">
   <img src="docs/images/cloudmail-inbox.webp" alt="Cloudmail in the Tokyo Night theme: the sidebar, an inbox of four threads, and an open receipt" width="49%">
@@ -19,8 +19,34 @@ No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/
 ## Install
 
 Requirements:
-- **Admin**: a domain (DNS can be moved during setup), a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included), Node.js/npm for `cloudmail setup`, and an OS keyring (Secret Service such as GNOME Keyring/KeePassXC on Linux, or macOS Keychain on Apple Silicon macOS).
-- **Invited user**: just the CLI/app and an OS keyring, then [connect](#share-it-with-someone).
+- **Admin**: a domain (DNS can be moved during setup) and a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included). Desktop/CLI setup also needs Node.js/npm and an OS keyring (Secret Service on Linux, or macOS Keychain on Apple Silicon macOS).
+- **Invited user**: browser only (for the web PWA / MCP), or the CLI/app + OS keyring to [connect](#share-it-with-someone).
+
+**Browser only (any OS — Web PWA + Remote MCP):**
+
+Click [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) to deploy the Worker into your own Cloudflare account and finish domain/catch-all setup in your browser ([guide](docs/deploy.md)). No local binary required.
+
+**macOS (Apple Silicon, macOS 15+, CI-built beta — no `sudo`):**
+
+Download the native `Cloudmail.app` bundle (SwiftUI/AppKit client, bundled `cloudmail` CLI + `cmail` alias, macOS Keychain support, and Worker source) and verify its SHA-256 against `SHA256SUMS` before unpacking:
+
+```sh
+release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
+curl -fsSLO "$release/cloudmail-macos-arm64.tar.gz"
+curl -fsSLO "$release/SHA256SUMS"
+grep 'cloudmail-macos-arm64.tar.gz' SHA256SUMS | shasum -a 256 -c
+mkdir -p ~/Applications ~/.local/bin
+tar -xzf cloudmail-macos-arm64.tar.gz -C ~/Applications
+ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
+ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cmail
+```
+
+Or install via Homebrew using the release's stamped Cask (`cloudmail.rb`, template in [`packaging/homebrew/cloudmail.rb`](packaging/homebrew/cloudmail.rb)):
+
+```sh
+curl -fsSLO https://github.com/ferdousbhai/cloudmail/releases/latest/download/cloudmail.rb
+brew install --cask ./cloudmail.rb
+```
 
 **Omarchy / Arch Linux (x86_64 and aarch64):**
 
@@ -43,28 +69,6 @@ printf '[%s]\nSigLevel = Required DatabaseRequired\nServer = %s\n' "$repo" "$rel
   | sudo tee "/etc/pacman.d/$repo.conf"
 echo "Include = /etc/pacman.d/$repo.conf" | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu cloudmail npm                # Omarchy: omarchy pkg add cloudmail npm
-```
-
-**macOS (Apple Silicon, macOS 15+, no `sudo`):**
-
-Download the native `Cloudmail.app` bundle (which includes the SwiftUI/AppKit client, bundled `cloudmail` CLI + `cmail` alias, macOS Keychain support, and Worker source) and verify its SHA-256 against `SHA256SUMS` before unpacking:
-
-```sh
-release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
-curl -fsSLO "$release/cloudmail-macos-arm64.tar.gz"
-curl -fsSLO "$release/SHA256SUMS"
-grep 'cloudmail-macos-arm64.tar.gz' SHA256SUMS | shasum -a 256 -c
-mkdir -p ~/Applications ~/.local/bin
-tar -xzf cloudmail-macos-arm64.tar.gz -C ~/Applications
-ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cloudmail
-ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cmail
-```
-
-Or install via Homebrew using the release's stamped Cask (`cloudmail.rb`, template in [`packaging/homebrew/cloudmail.rb`](packaging/homebrew/cloudmail.rb)):
-
-```sh
-curl -fsSLO https://github.com/ferdousbhai/cloudmail/releases/latest/download/cloudmail.rb
-brew install --cask ./cloudmail.rb
 ```
 
 **Other Linux (CLI only):** download a standalone Linux CLI release archive (`x86_64` / `aarch64`, linking only glibc and `libcurl.so.4`, with `SHA256SUMS`); keep the unpacked `worker/` directory for `cloudmail setup` (or pass `--worker-dir`). Or build via Cargo from a clone:
