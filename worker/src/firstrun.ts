@@ -21,7 +21,7 @@ import { migrated } from "./migrate";
 import { type CfApi, cfApi, domainOf, type Outcome, type Plan, provision, putSecret, type Step } from "./provision";
 import { b64url, CLIENT_ID_RE, clientSteps, esc, json64, sha256 } from "./signin";
 import { OWNER } from "./users";
-import { normalizeEmail, toHex } from "./util";
+import { normalizeEmail, PERMISSIONS_POLICY, toHex } from "./util";
 
 export const OAUTH = {
   /** The OAuth client registered on the maintainer's Cloudflare account (public, PKCE, no secret). Empty: not yet. */
@@ -222,7 +222,10 @@ export async function runSetup(api: CfApi, plan: Plan, env: Env): Promise<SetupO
 // ---------- pages ----------
 
 function redirect(to: string): Response {
-  return new Response(null, { status: 303, headers: { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  return new Response(null, {
+    status: 303,
+    headers: { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" },
+  });
 }
 
 /** The pages' policy: their own nonce'd styles, no script at all, forms only to here and on to Cloudflare's sign-in. */
@@ -261,6 +264,8 @@ function page(title: string, body: string, status = 200): Response {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": setupPolicy(nonce),
+      "x-frame-options": "DENY",
+      "permissions-policy": PERMISSIONS_POLICY,
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",

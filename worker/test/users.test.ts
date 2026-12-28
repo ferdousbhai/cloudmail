@@ -285,6 +285,14 @@ test("revoking signs someone out; purging also deletes their mail", async () => 
 });
 
 test("an invite link opened in a browser says what to do", async () => {
-  const res = await handleApi(new Request("https://cloudmail.test.workers.dev/invite/inv_abc"), env);
+  const res = await handleApi(
+    new Request("https://cloudmail.test.workers.dev/invite/inv_abc", {
+      headers: { "x-forwarded-host": "evil.example", "x-forwarded-proto": "http" },
+    }),
+    env,
+  );
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(res.headers.get("referrer-policy")).toBe("no-referrer");
   expect(await res.text()).toContain("cloudmail connect https://cloudmail.test.workers.dev/invite/inv_abc");
 });

@@ -101,6 +101,17 @@ test("a 401 from /mcp points to the metadata, which names the resource, the endp
     code_challenge_methods_supported: ["S256"],
     scopes_supported: ["mail"],
   });
+  // Spoofed X-Forwarded-Host/Proto never poison OAuth discovery metadata or security headers.
+  const spoofed = await call(env, "GET", "/.well-known/oauth-authorization-server", {
+    headers: { "x-forwarded-host": "evil.example", "x-forwarded-proto": "http" },
+  });
+  expect(spoofed.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(spoofed.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(spoofed.headers.get("permissions-policy")).toContain("camera=()");
+  expect((await spoofed.json()) as Record<string, unknown>).toMatchObject({
+    issuer: ORIGIN,
+    authorization_endpoint: `${ORIGIN}/oauth/authorize`,
+  });
   expect((await call(env, "OPTIONS", "/.well-known/oauth-authorization-server")).status).toBe(204);
   expect((await call(env, "POST", "/.well-known/oauth-authorization-server")).status).toBe(405);
   // Only on the web client's host: the API's host has none of it.

@@ -68,7 +68,7 @@ export function listLabelsStmt(env: Env, userId: string) {
        COALESCE(SUM(t.unread), 0) AS unread
      FROM labels l
      LEFT JOIN thread_labels tl ON tl.label_id = l.id
-     LEFT JOIN threads t ON t.id = tl.thread_id AND t.folder != 'blocked'
+     LEFT JOIN threads t ON t.id = tl.thread_id AND t.user_id = l.user_id AND t.folder != 'blocked'
      WHERE l.user_id = ?
      GROUP BY l.id
      ORDER BY l.name COLLATE NOCASE`,

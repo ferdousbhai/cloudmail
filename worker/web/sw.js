@@ -148,6 +148,7 @@ async function handleBody(event, request, key) {
         "content-security-policy": hit.csp,
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         "cache-control": "private, no-store",
       },
     });

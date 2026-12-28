@@ -869,7 +869,7 @@ function renderList() {
   /** @type {any[]} */
   let rows = [];
   if (S.view === "screener") {
-    subtitle = S.screener.length ? `${S.screener.length} new ${S.screener.length === 1 ? "sender" : "senders"} want in. You decide who gets through.` : "";
+    subtitle = S.screener.length ? `${S.screener.length} new ${S.screener.length === 1 ? "sender" : "senders"} waiting` : "";
     rows = S.screener.map(screenRow);
     if (!rows.length && !S.loading) rows = [empty("Nobody waiting.", "Mail from someone new waits here until you let them in.")];
   } else if (S.view === "drafts") {

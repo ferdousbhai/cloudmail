@@ -7,7 +7,7 @@
 import { handleApi } from "./api";
 import { webBoot } from "./extras";
 import { handleAuth, sessionFor, signInConfig, signInPage } from "./signin";
-import { error, isWebRequest, json, webSettings } from "./util";
+import { error, isWebRequest, json, PERMISSIONS_POLICY, webSettings } from "./util";
 import { openWatcher } from "./watchers";
 import appCss from "../web/app.css?raw";
 import appJs from "../web/app.js?raw";
@@ -53,7 +53,7 @@ const COMMON_HEADERS = {
   "referrer-policy": "no-referrer",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
-  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  "permissions-policy": PERMISSIONS_POLICY,
 };
 
 /** The page's policy: its own nonce'd script and stylesheet (and what that script loads), and nothing from elsewhere. */
@@ -105,6 +105,7 @@ function page(url: URL): Response {
       ...COMMON_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": pagePolicy(nonce),
+      "x-frame-options": "DENY",
       "cache-control": "no-store",
       // Start fetching the script and bootstrap data in parallel from packet 1 of the document response.
       link: `</app.js?v=${FILES["/app.js"].hash}>; rel=modulepreload, <${bootPathFor(url)}>; rel=preload; as=fetch; crossorigin=anonymous`,
@@ -144,13 +145,13 @@ export async function handleWeb(req: Request, env: Env, ctx?: ExecutionContext):
   const session = await sessionFor(req, env);
   if (!session) {
     if (path.startsWith("/api/")) return withHeaders(error("sign in first", 401));
-    if (req.method !== "GET" && req.method !== "HEAD") return error("method not allowed", 405);
+    if (req.method !== "GET" && req.method !== "HEAD") return withHeaders(error("method not allowed", 405));
     return signInPage(env, { config: await signInConfig(env) });
   }
   const caller = session.caller;
 
   if (!path.startsWith("/api/")) {
-    if (req.method !== "GET" && req.method !== "HEAD") return error("method not allowed", 405);
+    if (req.method !== "GET" && req.method !== "HEAD") return withHeaders(error("method not allowed", 405));
     const file = FILES[path];
     if (file) return staticFile(req, path, url, file);
     // Every other path is the app, which reads where it is from the URL.

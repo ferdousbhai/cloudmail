@@ -24,7 +24,7 @@ Start: `cloudmail status --json` (`healthy: true` -> ready; `not_configured` -> 
 | Labels / files / app | `cloudmail label list\|create\|rename\|color\|apply\|remove\|threads\|delete` · `cloudmail attachment list <tid>` · `cloudmail attachment save <aid> -o DIR` · `cloudmail open <tid>\|<did>` |
 | Watch replies | `cloudmail watch --folder all --thread <tid> --since <ms> --exit-on-first --timeout 2h` |
 
-No other `search` filters exist—never invent flags. IDs: `t_` thread, `m_` msg, `a_` file, `d_` draft. Long bodies: `--message-file F` or `-m -`. If `has_draft: true`, `draft edit` that `thread_id`. Help: `cloudmail <cmd> --help`, `cloudmail commands --json`.
+No other `search` filters exist; never invent flags. IDs: `t_` thread, `m_` msg, `a_` file, `d_` draft. Long bodies: `--message-file F` or `-m -`. If `has_draft: true`, `draft edit` that `thread_id`. Help: `cloudmail <cmd> --help`, `cloudmail commands --json`.
 
 ## Rules
 
@@ -37,7 +37,9 @@ No other `search` filters exist—never invent flags. IDs: `t_` thread, `m_` msg
 
 ## Install
 
-**Omarchy / Arch Linux:** explain it adds a signed pacman repo (user runs if sudo prompts; never collect passwords; does not deploy infra/DNS):
+### Omarchy / Arch Linux
+
+Explain it adds a signed pacman repo (user runs if sudo prompts; never collect passwords; does not deploy infra/DNS):
 
 ```sh
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
@@ -45,7 +47,9 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "6bb2c769370ad247faa1323bf65d55bb79cfe0cb2a07a06de8e26d6a15635837  $f" | sha256sum -c && bash "$f"'
 ```
 
-**macOS (Apple Silicon, no `sudo`):** verify `cloudmail-macos-arm64.tar.gz` against `SHA256SUMS` (or `brew install --cask ./cloudmail.rb` from the release; CLI + `Cloudmail.app` + macOS Keychain):
+### macOS (Apple Silicon, no `sudo`)
+
+Verify `cloudmail-macos-arm64.tar.gz` against `SHA256SUMS` (or `brew install --cask ./cloudmail.rb` from the release; CLI + `Cloudmail.app` + macOS Keychain):
 
 ```sh
 release=https://github.com/ferdousbhai/cloudmail/releases/latest/download

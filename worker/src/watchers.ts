@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Caller } from "./users";
+import { error } from "./util";
 
 const OWNER_KEY = "user_id";
 
@@ -193,7 +194,7 @@ export async function disconnectWatchers(env: Env, userId: string, machine?: str
  */
 export function openWatcher(env: Env, userId: string, machine: string | null, req: Request): Promise<Response> | Response {
   if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-    return Response.json({ error: "expected a WebSocket upgrade" }, { status: 426 });
+    return error("expected a WebSocket upgrade", 426);
   }
   const to = new URL(req.url);
   to.search = "";

@@ -133,6 +133,9 @@ test("the setup page runs no script and posts only here and to Cloudflare's sign
   expect(csp).toContain("form-action 'self' https://dash.cloudflare.com");
   expect(setupPolicy("n")).toContain("style-src 'nonce-n'");
   expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("x-frame-options")).toBe("DENY");
+  expect(res.headers.get("permissions-policy")).toContain("camera=()");
+  expect(res.headers.get("x-content-type-options")).toBe("nosniff");
 });
 
 test("the form wants the address, and the ID of the OAuth client the page says how to make", async () => {

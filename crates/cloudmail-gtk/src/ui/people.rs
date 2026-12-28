@@ -239,7 +239,7 @@ fn row(p: &Rc<People>, u: User) -> gtk::Box {
         } else {
             tr("New invite link")
         },
-        &tr("A one-time link for another computer; using it signs out the computer they use now"),
+        &tr("One-time link for another computer"),
         &u.name,
         |p, name| invite(p, name, Vec::new()),
     ));

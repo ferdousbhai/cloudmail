@@ -27,7 +27,7 @@ import { readJson } from "./api";
 import { getSettings, mailboxes } from "./mailboxes";
 import { b64url, esc, HEADERS, json64, random, sessionFor, sha256, sign, STYLE, unsign } from "./signin";
 import type { Caller } from "./users";
-import { error, json, newId, timingSafeEqual, toHex, webSettings } from "./util";
+import { error, json, newId, PERMISSIONS_POLICY, timingSafeEqual, toHex, webSettings } from "./util";
 
 /** The one scope: this person's mail, to read, organize, draft and send. */
 export const SCOPE = "mail";
@@ -86,6 +86,8 @@ function metadata(doc: Record<string, unknown>): Response {
       "cache-control": "public, max-age=300",
       "access-control-allow-origin": "*",
       "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
     },
   });
 }
@@ -125,7 +127,13 @@ export function unauthorized(url: URL, sentToken: boolean): Response {
   if (sentToken) params.unshift('error="invalid_token"', 'error_description="The access token is unknown, expired or revoked"');
   return new Response(JSON.stringify({ error: sentToken ? "the access token is unknown, expired or revoked" : "sign in first" }), {
     status: 401,
-    headers: { "content-type": "application/json; charset=utf-8", "www-authenticate": `Bearer ${params.join(", ")}` },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "www-authenticate": `Bearer ${params.join(", ")}`,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cache-control": "private, no-store",
+    },
   });
 }
 
@@ -146,7 +154,13 @@ export async function handleOAuth(req: Request, env: Env, url: URL): Promise<Res
     if (method === "OPTIONS") {
       return new Response(null, {
         status: 204,
-        headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET", "access-control-allow-headers": "mcp-protocol-version" },
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "GET",
+          "access-control-allow-headers": "mcp-protocol-version",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+        },
       });
     }
     if (!get) return notAllowed("GET");
@@ -391,7 +405,14 @@ async function decide(req: Request, env: Env, url: URL): Promise<Response> {
 function tokenError(code: string, description: string, status = 400): Response {
   return new Response(JSON.stringify({ error: code, error_description: description }), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", pragma: "no-cache" },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      pragma: "no-cache",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
+    },
   });
 }
 
@@ -472,7 +493,14 @@ async function issue(env: Env, grantId: string, now: number) {
 
 function tokenResponse(t: { access: string; refresh: string }): Response {
   return new Response(JSON.stringify({ access_token: t.access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: t.refresh, scope: SCOPE }), {
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", pragma: "no-cache" },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      pragma: "no-cache",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
+    },
   });
 }
 
@@ -571,7 +599,15 @@ async function revoke(req: Request, env: Env): Promise<Response> {
     if (row.kind === "refresh") await revokeGrant(env, row.grant_id);
     else await env.DB.prepare("DELETE FROM mcp_tokens WHERE hash = ?").bind(key).run();
   }
-  return new Response(null, { status: 200, headers: { "cache-control": "no-store" } });
+  return new Response(null, {
+    status: 200,
+    headers: {
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
+    },
+  });
 }
 
 /** The person an MCP access token opens the mail of, while it lasts and they are not revoked; null for anything else. */

@@ -584,3 +584,55 @@ test("the browser hears of new mail on its user's own socket, opened only from i
   await request(env, OWNER_TOKEN, "DELETE", "/api/users/sara");
   expect(hers.webSocket.closed).toBe(4001);
 });
+
+test("web, API, attachment, raw and error responses carry security and Cache-Control headers and ignore spoofed X-Forwarded-*", async () => {
+  const spoof = { "x-forwarded-host": "evil.example", "x-forwarded-proto": "http" };
+  const page = await web(ME, "GET", "/", undefined, spoof);
+  expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(page.headers.get("permissions-policy")).toContain("camera=()");
+  expect(page.headers.get("x-frame-options")).toBe("DENY");
+  expect(page.headers.get("cache-control")).toBe("no-store");
+
+  // 405 responses on the web host carry full security headers too.
+  for (const res of [await web(null, "POST", "/", undefined, spoof), await web(ME, "POST", "/archive", undefined, spoof)]) {
+    expect(res.status).toBe(405);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(res.headers.get("permissions-policy")).toContain("camera=()");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  }
+
+  // Direct API host responses (JSON, attachments, raw mail) include baseline security + no-store headers.
+  await deliver(ME, "Ann <ann@a.example>", "Raw", "body");
+  const listRes = await request(env, OWNER_TOKEN, "GET", "/api/threads?folder=screener");
+  expect(listRes.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(listRes.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(listRes.headers.get("cache-control")).toBe("private, no-store");
+  const [t] = ((await listRes.json()) as Threads).threads;
+  const { messages } = (await (await request(env, OWNER_TOKEN, "GET", `/api/threads/${t.id}`)).json()) as { messages: { id: string }[] };
+  const raw = await request(env, OWNER_TOKEN, "GET", `/api/messages/${messages[0].id}/raw`);
+  expect(raw.status).toBe(200);
+  expect(raw.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(raw.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(raw.headers.get("cache-control")).toBe("private, no-store");
+
+  const bodyRes = await web(ME, "GET", `/api/messages/${messages[0].id}/body`);
+  expect(bodyRes.headers.get("permissions-policy")).toContain("camera=()");
+  expect(bodyRes.headers.get("cache-control")).toBe("private, no-store");
+
+  const sentAtt = await request(env, OWNER_TOKEN, "POST", "/api/send", {
+    to: ["ann@a.example"],
+    subject: "Att",
+    text: "x",
+    attachments: [{ filename: "f.txt", mime_type: "text/plain", content: Buffer.from("hi").toString("base64") }],
+  });
+  const attId = ((await sentAtt.json()) as { message: { attachments: { id: string }[] } }).message.attachments[0].id;
+  const dl = await request(env, OWNER_TOKEN, "GET", `/api/attachments/${attId}`);
+  expect(dl.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(dl.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(dl.headers.get("cache-control")).toBe("private, no-store");
+  const prev = await request(env, OWNER_TOKEN, "GET", `/api/attachments/${attId}/preview`);
+  expect(prev.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(prev.headers.get("permissions-policy")).toContain("camera=()");
+});

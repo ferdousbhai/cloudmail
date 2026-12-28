@@ -447,24 +447,15 @@ async function boot(env: Env, u: Caller, url: URL): Promise<Response> {
   const mapped = folder === "sent" ? rows.map((t) => ({ ...threadSummary(t), last_at: t.last_sent_at as number })) : rows.map(threadSummary);
   const threads = userLabels.length && mapped.length ? await withLabels(env, u.id, mapped) : mapped;
 
-  return new Response(
-    JSON.stringify({
-      user: { name: u.name, role: u.admin ? "admin" : "user" },
-      identities: ids,
-      default_identity: ids[0] ?? null,
-      counts,
-      labels: userLabels,
-      screener,
-      threads,
-    }),
-    {
-      status: 200,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "private, no-store",
-      },
-    },
-  );
+  return json({
+    user: { name: u.name, role: u.admin ? "admin" : "user" },
+    identities: ids,
+    default_identity: ids[0] ?? null,
+    counts,
+    labels: userLabels,
+    screener,
+    threads,
+  });
 }
 
 async function listThreads(env: Env, u: Caller, url: URL): Promise<Response> {
@@ -878,7 +869,14 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
   if (method === "GET" && path.startsWith("/invite/")) {
     return new Response(
       `This is an invitation to read your mail with Cloudmail.\n\nOn your computer, install Cloudmail and run:\n\n  cloudmail connect ${url.origin}${path}\n`,
-      { headers: { "content-type": "text/plain; charset=utf-8" } },
+      {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "cache-control": "no-store",
+        },
+      },
     );
   }
   if (!path.startsWith("/api/")) return error("not found", 404);
@@ -1037,6 +1035,9 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
       headers: {
         "content-type": a.mime_type,
         "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(a.filename)}`,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "cache-control": "private, no-store",
       },
     });
   }
@@ -1048,7 +1049,13 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
     const obj = row?.raw_key && (await env.BUCKET.get(row.raw_key));
     if (!obj) return error("not found", 404);
     return new Response(obj.body, {
-      headers: { "content-type": "message/rfc822", "content-disposition": `attachment; filename="${m[1]}.eml"` },
+      headers: {
+        "content-type": "message/rfc822",
+        "content-disposition": `attachment; filename="${m[1]}.eml"`,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "cache-control": "private, no-store",
+      },
     });
   }
 

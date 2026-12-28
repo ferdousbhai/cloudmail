@@ -18,7 +18,7 @@
  */
 import type { Caller } from "./users";
 import { OWNER } from "./users";
-import { normalizeEmail, toHex } from "./util";
+import { normalizeEmail, PERMISSIONS_POLICY, toHex } from "./util";
 
 export type ProviderName = "cloudflare" | "google";
 
@@ -378,6 +378,7 @@ export function safeNext(next: string | null | undefined): string | null {
 export const HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
+  "permissions-policy": PERMISSIONS_POLICY,
   "cache-control": "no-store",
 };
 
@@ -400,7 +401,10 @@ export async function handleAuth(req: Request, env: Env, url: URL, ctx?: Executi
   if (path === "/auth/logout") {
     if (req.method !== "POST") return new Response("method not allowed\n", { status: 405, headers: HEADERS });
     // Only the page itself signs out: a form elsewhere can't add this header.
-    if (req.headers.get("x-cloudmail") !== "web") return new Response("cross-site request refused\n", { status: 403, headers: HEADERS });
+    const site = req.headers.get("sec-fetch-site");
+    if (req.headers.get("x-cloudmail") !== "web" || (site && site !== "same-origin")) {
+      return new Response("cross-site request refused\n", { status: 403, headers: HEADERS });
+    }
     await endSession(req, env);
     const res = Response.json({ ok: true }, { headers: { ...HEADERS, "clear-site-data": '"cache", "storage"' } });
     res.headers.append("set-cookie", setCookie(SESSION_COOKIE, "", 0));

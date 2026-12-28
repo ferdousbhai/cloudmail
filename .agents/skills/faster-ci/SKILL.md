@@ -22,7 +22,7 @@ Three rules hold throughout.
 
 ## 1. Measure
 
-**The local check.** Find what the repository calls its check (`bin/check`, `make check`,
+**Local.** Find what the repository calls its check (`bin/check`, `make check`,
 `.githooks/pre-push`, CONTRIBUTING). Time each phase of it, not just the whole: wrap the
 phases with `date +%s.%N`, or run them one by one. Take two readings and keep them apart:
 
@@ -81,8 +81,8 @@ This is the commonest large win and the commonest way to make a check flaky. Two
 run at once only if all of these hold:
 
 - Neither reads what the other writes.
-- They don't write the same place: one build folder (two cargo commands in one workspace wait
-  on each other's lock), one cache, one coverage file, one config or state folder.
+- They don't write the same place: shared build folders (two cargo commands in one workspace
+  wait on each other's lock), caches, coverage files, or config and state folders.
 - Each has its own of anything numbered or named: port, display, socket, temp folder, account.
   Hand these out from the parent, counted, never picked at random by each child: two random
   picks collide sooner or later, and then one app's key presses reach the other's window.

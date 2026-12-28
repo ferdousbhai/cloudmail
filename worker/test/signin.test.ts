@@ -279,11 +279,16 @@ test("signing out ends the session in the Worker, not only in the browser; only 
   const { session } = await signIn("cloudflare", { sub: ADMIN_ID });
   // A form elsewhere can't sign anyone out.
   expect((await web("POST", "/auth/logout", [session!])).status).toBe(403);
+  expect((await web("POST", "/auth/logout", [session!], { "x-cloudmail": "web", "sec-fetch-site": "cross-site" })).status).toBe(403);
   expect((await web("GET", "/auth/logout", [session!])).status).toBe(405);
   const out = await web("POST", "/auth/logout", [session!], { "x-cloudmail": "web" });
   expect(out.status).toBe(200);
   expect(out.headers.get("clear-site-data")).toBe('"cache", "storage"');
   expect(out.headers.get("cache-control")).toBe("no-store");
+  expect(out.headers.get("permissions-policy")).toContain("camera=()");
+  // Spoofed X-Forwarded-Host/Proto never alter the OAuth redirect_uri.
+  const spoofLogin = await web("GET", "/auth/login?with=cloudflare", [], { "x-forwarded-host": "evil.example", "x-forwarded-proto": "http" });
+  expect(new URL(spoofLogin.headers.get("location")!).searchParams.get("redirect_uri")).toBe(`https://${HOST}/auth/callback`);
   expect(out.headers.getSetCookie()[0]).toStartWith("__Host-cloudmail-session=; Path=/; Max-Age=0");
   expect(db.query("SELECT COUNT(*) AS n FROM web_sessions").get()).toEqual({ n: 0 });
   // The cookie kept anyway opens nothing.

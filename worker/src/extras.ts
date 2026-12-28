@@ -19,7 +19,7 @@ import {
 import { type Label, LABELLED, listLabelsStmt, withLabels } from "./labels";
 import { CLIENT_ID_RE, signInConfig } from "./signin";
 import { findUser, type Caller, OWNER } from "./users";
-import { error, json, normalizeEmail, textToHtml } from "./util";
+import { error, json, normalizeEmail, PERMISSIONS_POLICY, textToHtml } from "./util";
 import { scheduleDraftSend, scheduleSyncSendAlarm } from "./watchers";
 
 const VIEWS = ["inbox", "reply_later", "set_aside", "snoozed"] as const;
@@ -273,6 +273,7 @@ async function messageBody(env: Env, u: Caller, id: string, remote: boolean): Pr
       "content-security-policy": bodyPolicy(remote),
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
       "cache-control": "private, no-store",
     },
   });
@@ -303,6 +304,8 @@ async function preview(env: Env, u: Caller, id: string): Promise<Response> {
       "content-type": type.startsWith("text/") ? "text/plain; charset=utf-8" : type,
       "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(a.filename)}`,
       "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": PERMISSIONS_POLICY,
       // A browser's PDF viewer does not run inside a sandbox; nothing else needs more than to be drawn.
       "content-security-policy": pdf ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'" : "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox",
       "cache-control": "private, no-store",

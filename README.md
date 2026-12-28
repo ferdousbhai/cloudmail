@@ -1,6 +1,6 @@
 # Cloudmail
 
-Private custom-domain email with a HEY-style **Screener**, native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit on Apple Silicon macOS), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account with no mail server, no IMAP, and no third-party mail provider.
+Private custom-domain email with a HEY-style **Screener**, native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit on Apple Silicon macOS), web PWA, Omarchy bar widget, CLI, and remote MCP server, running in your own Cloudflare account without a mail server, IMAP, or third-party mail provider.
 
 No command line? [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures it from a browser ([guide](docs/deploy.md)).
 
