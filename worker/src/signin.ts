@@ -20,7 +20,8 @@ import type { Caller } from "./users";
 import { OWNER } from "./users";
 import { normalizeEmail, PERMISSIONS_POLICY, toHex, webSettings } from "./util";
 
-export type ProviderName = "cloudflare" | "google";
+export type OidcProviderName = "cloudflare" | "google";
+export type ProviderName = OidcProviderName | "passkey";
 
 interface Provider {
   /** Where its endpoints are said (OpenID Connect Discovery). */
@@ -31,7 +32,7 @@ interface Provider {
   label: string;
 }
 
-export const PROVIDERS: Record<ProviderName, Provider> = {
+export const PROVIDERS: Record<OidcProviderName, Provider> = {
   cloudflare: {
     discovery: "https://dash.cloudflare.com/.well-known/openid-configuration",
     issuers: ["https://dash.cloudflare.com"],
@@ -92,8 +93,19 @@ export async function allowsCloudflare(env: Env, hostname: string): Promise<bool
   return rows.results.some((r) => r.domain.length === maxLen && r.user_id === OWNER);
 }
 
+/** Whether any non-revoked user has a registered passkey for `hostname`. */
+export async function hasPasskeysForHost(env: Env, hostname: string): Promise<boolean> {
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  const row = await env.DB.prepare(
+    "SELECT 1 AS hit FROM web_passkeys p JOIN users u ON u.id = p.user_id AND u.revoked_at IS NULL WHERE p.rp_id = ? LIMIT 1",
+  )
+    .bind(host)
+    .first<{ hit: number }>();
+  return !!row;
+}
+
 /** Which sign-ins work on this host: Cloudflare's needs its client, the admin's id, and an admin host; Google's its client and secret. */
-export function enabled(config: SignInConfig, env: Env, cfAllowed = true): Record<ProviderName, boolean> {
+export function enabled(config: SignInConfig, env: Env, cfAllowed = true): Record<OidcProviderName, boolean> {
   return {
     cloudflare: cfAllowed && !!config.cloudflare_client_id && !!config.admin_cloudflare_id,
     google: !!config.google_client_id && !!env.GOOGLE_CLIENT_SECRET,
@@ -124,7 +136,7 @@ export function b64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function unb64url(s: string): Uint8Array {
+export function unb64url(s: string): Uint8Array {
   return Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
 }
 
@@ -199,12 +211,12 @@ export async function unsign(env: Env, purpose: string, signed: string): Promise
   return ok ? parts.value : null;
 }
 
-function cookie(req: Request, name: string): string | null {
+export function cookie(req: Request, name: string): string | null {
   const c = (req.headers.get("cookie") ?? "").split(/;\s*/).find((p) => p.startsWith(`${name}=`));
   return c ? c.slice(name.length + 1) : null;
 }
 
-function setCookie(name: string, value: string, maxAge: number): string {
+export function setCookie(name: string, value: string, maxAge: number): string {
   return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 }
 
@@ -213,7 +225,7 @@ function setCookie(name: string, value: string, maxAge: number): string {
 export interface Session {
   caller: Caller;
   provider: ProviderName;
-  /** The Cloudflare user id, or the Google address. */
+  /** The Cloudflare user id, Google address, or passkey id. */
   identity: string;
 }
 
@@ -244,24 +256,26 @@ export async function sessionFor(req: Request, env: Env): Promise<Session | null
   if (!raw) return null;
   const parts = splitSigned(raw);
   if (!parts) return null;
+  const host = new URL(req.url).hostname.toLowerCase().replace(/\.+$/, "");
   const row = await env.DB.prepare(
     `SELECT s.user_id, s.provider, s.identity, u.name, c.session_key
      FROM web_sessions s JOIN users u ON u.id = s.user_id AND u.revoked_at IS NULL
      JOIN web_signin c ON c.id = 1
      WHERE s.id = ?1 AND s.expires_at > ?2 AND c.session_key != '' AND (
        (s.provider = 'cloudflare' AND s.user_id = ?3 AND c.cloudflare_client_id != '' AND c.admin_cloudflare_id != '' AND s.identity = c.admin_cloudflare_id)
-       OR (s.provider = 'google' AND c.google_client_id != '' AND s.user_id = (SELECT user_id FROM web_logins WHERE email = s.identity)))`,
+       OR (s.provider = 'google' AND c.google_client_id != '' AND s.user_id = (SELECT user_id FROM web_logins WHERE email = s.identity))
+       OR (s.provider = 'passkey' AND EXISTS (SELECT 1 FROM web_passkeys p WHERE p.id = s.identity AND p.user_id = s.user_id AND p.rp_id = ?4)))`,
   )
-    .bind(toHex(await sha256(parts.value)), Date.now(), OWNER)
+    .bind(toHex(await sha256(parts.value)), Date.now(), OWNER, host)
     .first<{ user_id: string; provider: ProviderName; identity: string; name: string; session_key: string }>();
   if (!row) return null;
   if (!(await crypto.subtle.verify("HMAC", await importHmacKey(row.session_key), parts.mac, ENC.encode(`session.${parts.value}`)))) return null;
-  if (row.provider === "cloudflare" && !(await allowsCloudflare(env, new URL(req.url).hostname))) return null;
+  if (row.provider === "cloudflare" && !(await allowsCloudflare(env, host))) return null;
   // In the browser nobody is the admin: managing people and machines stays with the command line.
   return { caller: { id: row.user_id, name: row.name, admin: false, machine: null }, provider: row.provider, identity: row.identity };
 }
 
-async function endSession(req: Request, env: Env): Promise<void> {
+export async function endSession(req: Request, env: Env): Promise<void> {
   const raw = cookie(req, SESSION_COOKIE);
   const sid = raw ? await unsign(env, "session", raw) : null;
   if (sid) await env.DB.prepare("DELETE FROM web_sessions WHERE id = ?").bind(toHex(await sha256(sid))).run();
@@ -386,7 +400,7 @@ export async function verifyIdToken(token: string, check: IdTokenCheck): Promise
 // ---------- /auth/* ----------
 
 interface Pending {
-  provider: ProviderName;
+  provider: OidcProviderName;
   state: string;
   nonce: string;
   verifier: string;
@@ -444,17 +458,17 @@ export async function handleAuth(req: Request, env: Env, url: URL, ctx?: Executi
 async function login(env: Env, url: URL): Promise<Response> {
   const name = url.searchParams.get("with");
   const next = safeNext(url.searchParams.get("next")) ?? undefined;
-  const [config, cfAllowed] = await Promise.all([signInConfig(env), allowsCloudflare(env, url.hostname)]);
+  const [config, cfAllowed, hasPasskeys] = await Promise.all([signInConfig(env), allowsCloudflare(env, url.hostname), hasPasskeysForHost(env, url.hostname)]);
   const on = enabled(config, env, cfAllowed);
-  if (name !== "cloudflare" && name !== "google") return signInPage(env, { config, cfAllowed, next });
-  if (!on[name]) return signInPage(env, { config, cfAllowed, next, error: `Sign-in with ${PROVIDERS[name].label} isn't set up here.` }, 404);
+  if (name !== "cloudflare" && name !== "google") return signInPage(env, { config, cfAllowed, hasPasskeys, next });
+  if (!on[name]) return signInPage(env, { config, cfAllowed, hasPasskeys, next, error: `Sign-in with ${PROVIDERS[name].label} isn't set up here.` }, 404);
   const provider = PROVIDERS[name];
   let doc: Discovery;
   try {
     doc = await discover(provider);
   } catch (err) {
     console.error("sign-in discovery", err);
-    return signInPage(env, { config, cfAllowed, next, error: `${provider.label} can't be reached just now. Try again in a moment.` }, 502);
+    return signInPage(env, { config, cfAllowed, hasPasskeys, next, error: `${provider.label} can't be reached just now. Try again in a moment.` }, 502);
   }
   const pending: Pending = { provider: name, state: random(16), nonce: random(16), verifier: random(32), exp: Math.floor(Date.now() / 1000) + PENDING_TTL_S, next };
   const to = new URL(doc.authorization_endpoint);
@@ -483,10 +497,15 @@ async function readPending(req: Request, env: Env): Promise<Pending | null> {
 }
 
 async function callback(req: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
-  const [config, pending, cfAllowed] = await Promise.all([signInConfig(env), readPending(req, env), allowsCloudflare(env, url.hostname)]);
+  const [config, pending, cfAllowed, hasPasskeys] = await Promise.all([
+    signInConfig(env),
+    readPending(req, env),
+    allowsCloudflare(env, url.hostname),
+    hasPasskeysForHost(env, url.hostname),
+  ]);
   const clear = setCookie(PENDING_COOKIE, "", 0);
   const page = (error: string, status: number) => {
-    const res = signInPage(env, { config, cfAllowed, error }, status);
+    const res = signInPage(env, { config, cfAllowed, hasPasskeys, error }, status);
     res.headers.append("set-cookie", clear);
     return res;
   };
@@ -585,17 +604,26 @@ a.button.other{background:var(--raised);color:var(--fg);border:1px solid var(--l
  */
 export function signInPage(
   env: Env,
-  { config, cfAllowed = true, error, next }: { config: SignInConfig; cfAllowed?: boolean; error?: string; next?: string },
+  {
+    config,
+    cfAllowed = true,
+    hasPasskeys = false,
+    error,
+    next,
+  }: { config: SignInConfig; cfAllowed?: boolean; hasPasskeys?: boolean; error?: string; next?: string },
   status = 401,
 ): Response {
   const on = enabled(config, env, cfAllowed);
-  const back = safeNext(next) ? `&amp;next=${encodeURIComponent(next as string)}` : "";
+  const safe = safeNext(next);
+  const back = safe ? `&amp;next=${encodeURIComponent(safe)}` : "";
+  const passkeyBack = safe ? `?next=${encodeURIComponent(safe)}` : "";
   const buttons = [
     on.cloudflare ? `<a class="button" href="/auth/login?with=cloudflare${back}">Sign in with Cloudflare</a>` : "",
     on.google ? `<a class="button${on.cloudflare ? " other" : ""}" href="/auth/login?with=google${back}">Sign in with Google</a>` : "",
+    hasPasskeys ? `<a class="button${on.cloudflare || on.google ? " other" : ""}" href="/auth/passkey${passkeyBack}">Sign in with Passkey</a>` : "",
   ].join("");
   const hint =
-    on.cloudflare && on.google
+    on.cloudflare && on.google && !hasPasskeys
       ? `<p class="muted">The admin signs in with their Cloudflare account; everyone else with the Google account the admin let in.</p>`
       : "";
   const body = buttons
