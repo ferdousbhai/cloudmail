@@ -1599,7 +1599,13 @@ function messageView(m, unfolded, images) {
 function hasCalendarAttachment(m) {
   return (m.attachments ?? []).some((/** @type {any} */ a) => {
     const mime = (a.mime_type || "").trim().toLowerCase();
-    return mime === "text/calendar" || mime.startsWith("text/calendar;") || mime === "application/ics" || (a.filename || "").trim().toLowerCase().endsWith(".ics");
+    return (
+      mime === "text/calendar" ||
+      mime.startsWith("text/calendar;") ||
+      mime === "application/ics" ||
+      mime.startsWith("application/ics;") ||
+      (a.filename || "").trim().toLowerCase().endsWith(".ics")
+    );
   });
 }
 
@@ -2669,8 +2675,8 @@ function pushSupported() {
 async function syncPushState() {
   if (!pushSupported()) return;
   try {
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
+    const reg = await navigator.serviceWorker.getRegistration?.();
+    const sub = await reg?.pushManager?.getSubscription();
     const on = Boolean(sub);
     if (on !== S.pushOn) {
       S.pushOn = on;
@@ -2681,12 +2687,33 @@ async function syncPushState() {
   }
 }
 
+/** @param {ServiceWorkerRegistration} reg */
+async function activeRegistration(reg) {
+  if (reg.active) return reg;
+  const sw = reg.installing || reg.waiting;
+  if (!sw) return reg;
+  await new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      resolve(undefined);
+    };
+    const t = setTimeout(done, 5000);
+    sw.addEventListener("statechange", () => {
+      if (sw.state === "activated" || sw.state === "redundant") done();
+    });
+  });
+  return reg;
+}
+
 async function togglePush() {
   if (!pushSupported() || S.pushBusy) return;
   S.pushBusy = true;
   renderSide();
   try {
-    const reg = await navigator.serviceWorker.ready;
+    let reg = await navigator.serviceWorker.getRegistration?.();
+    if (!reg) reg = await navigator.serviceWorker.register("/sw.js");
+    if (!reg?.pushManager) throw new Error("Notifications aren't available in this browser.");
+    reg = await activeRegistration(reg);
     const existing = await reg.pushManager.getSubscription();
     if (existing) {
       const endpoint = existing.endpoint;
@@ -2866,8 +2893,8 @@ async function signOut() {
   }
   if (pushSupported()) {
     try {
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
+      const reg = await navigator.serviceWorker.getRegistration?.();
+      const sub = await reg?.pushManager?.getSubscription();
       if (sub) {
         const endpoint = sub.endpoint;
         await sub.unsubscribe().catch(() => {});
@@ -2891,6 +2918,7 @@ async function signOut() {
 function signedOut() {
   if (signedOutShown) return;
   signedOutShown = true;
+  closeMenus();
   clearAllCaches();
   closeThread();
   document.body.append(h("div", { class: "banner" }, "Your sign-in has expired. ", h("button", { onclick: () => location.reload() }, "Sign in again")));

@@ -333,6 +333,13 @@ class FakeElement extends FakeNode {
   }
   /** @param {string} selector @returns {FakeElement[]} */
   querySelectorAll(selector) {
+    if (selector.includes(",")) {
+      const seen = new Set<FakeElement>();
+      for (const part of selector.split(",")) {
+        for (const el of this.querySelectorAll(part.trim())) seen.add(el);
+      }
+      return [...seen];
+    }
     /** @type {FakeElement[]} */
     const out = [];
     const direct = selector.includes(">");
@@ -605,7 +612,12 @@ test("PWA RAM cache reuses threads and mounted iframes, patches incrementally, s
 });
 
 /** Helper to mount app.js in a fresh fake browser tab with optional shared FakeIndexedDB and custom fetch. */
-function bootAppTab(opts: { idb: FakeIndexedDB; fetch: (url: string, init?: any) => Promise<any>; location?: string }) {
+function bootAppTab(opts: {
+  idb: FakeIndexedDB;
+  fetch: (url: string, init?: any) => Promise<any>;
+  location?: string;
+  extraGlobals?: Record<string, any>;
+}) {
   const body = new FakeElement("body");
   const appEl = new FakeElement("div");
   appEl.attrs.id = "app";
@@ -685,11 +697,15 @@ function bootAppTab(opts: { idb: FakeIndexedDB; fetch: (url: string, init?: any)
     RegExp,
     Error,
     confirm: () => true,
+    ...(opts.extraGlobals ?? {}),
   };
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
-  vm.runInContext(`${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`, ctx);
-  return { api: sandbox.__test, assigned };
+  vm.runInContext(
+    `${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, togglePush, passkeysDialog, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`,
+    ctx,
+  );
+  return { api: sandbox.__test, assigned, body };
 }
 
 test("PWA IndexedDB stale-while-revalidate hydrates cold boot/views/threads at 0ms and wipes on account switch or sign-out", async () => {
@@ -1393,4 +1409,64 @@ test("PWA opens /?thread= deep link, renders .ics invite card with RSVP, and sho
   expect(fetches).toEqual(["GET /api/threads/t_personal?state=1"]);
   const personalPane = tab.api.els.read.querySelector('.thread-pane[data-thread-id="t_personal"]');
   expect(personalPane.querySelector(".collab")).toBeNull();
+});
+
+test("signOut and togglePush never hang when no Service Worker is registered, and signedOut clears open scrim modals", async () => {
+  const idb = new FakeIndexedDB();
+  const fetches: string[] = [];
+  const never = new Promise(() => {});
+  const tab = bootAppTab({
+    idb,
+    fetch: async (url, init = {}) => {
+      fetches.push(`${init.method ?? "GET"} ${url}`);
+      const respond = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", type: "basic", json: async () => data });
+      if (url.startsWith("/api/web/boot")) {
+        return respond({
+          user: { name: "owner" },
+          identities: [{ name: "Me", email: "me@example.org" }],
+          shared_mailboxes: [],
+          counts: { inbox_unread: 0 },
+          labels: [],
+          view: "inbox",
+          threads: [],
+        });
+      }
+      if (url === "/api/web/passkeys") return respond({ passkeys: [] });
+      return respond({ ok: true });
+    },
+    extraGlobals: {
+      PushManager: function PushManager() {},
+      Notification: { permission: "default", requestPermission: async () => "denied" },
+      navigator: {
+        serviceWorker: {
+          ready: never,
+          getRegistration: async () => undefined,
+          register: async () => {
+            throw new Error("SW blocked in private browsing");
+          },
+          addEventListener: () => {},
+        },
+      },
+    },
+  });
+  await flush();
+
+  // togglePush fails cleanly into catch and resets S.pushBusy (never hangs on .ready).
+  await tab.api.togglePush();
+  expect(tab.api.S.pushBusy).toBe(false);
+  expect(tab.api.S.pushOn).toBe(false);
+
+  // Opening Passkeys modal then expiring session closes the .scrim modal so the sign-in banner is unobstructed.
+  tab.api.passkeysDialog();
+  await flush();
+  expect(tab.body.querySelector(".scrim")).toBeTruthy();
+  tab.api.signedOut();
+  expect(tab.body.querySelector(".scrim")).toBeNull();
+  expect(tab.body.querySelector(".banner")).toBeTruthy();
+
+  // signOut resolves immediately even when serviceWorker.ready never settles.
+  fetches.length = 0;
+  await tab.api.signOut();
+  expect(fetches).toContain("POST /auth/logout");
+  expect(tab.assigned).toEqual(["/"]);
 });
