@@ -92,6 +92,7 @@ packaging/macos/install.sh                              => nothing
 packages/mac/Package.swift                              => nothing
 packages/mac/Sources/CloudmailCore/LinkRouter.swift     => nothing
 packaging/aur/cloudmail/PKGBUILD                        => nothing
+packaging/aur/cloudmail/.SRCINFO                        => nothing
 packaging/test-check-links.sh                           => nothing
 packaging/archlinuxarm.asc                              => nothing
 

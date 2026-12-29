@@ -2,7 +2,7 @@
 pkgname=cloudmail
 pkgver=0.18.0
 pkgrel=1
-pkgdesc="Email for people and organizations on their own domains, run from their own Cloudflare account (CLI + GTK app)"
+pkgdesc="Custom-domain email on Cloudflare with Screener (CLI + GTK app)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/ferdousbhai/cloudmail"
 license=('MIT' 'ISC')  # ISC: the Lucide icons compiled into cloudmail-gtk (THIRD_PARTY_NOTICES.md)
@@ -17,7 +17,7 @@ optdepends=(
   'libnotify: new-mail notifications in the desktop app'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # bin/release-on-tag pins it in the omarchy-pkgs copy, bin/build-package in CI
+sha256sums=('c3e87116d871fb959a207541193567c673a0395ea3358ecae66c90f820de30b5')  # v0.18.0; bin/release-on-tag and bin/build-package replace this for new tags
 
 _srcdir() { echo "$srcdir/cloudmail-$pkgver"; }
 

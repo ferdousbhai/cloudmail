@@ -2,7 +2,8 @@ name: Release binaries
 
 # Builds standalone cloudmail CLI archives for Linux (x86_64/aarch64) and Apple Silicon macOS
 # (standalone CLI + native SwiftUI Cloudmail.app archive + stamped Homebrew Cask `cloudmail.rb` +
-# `install-macos.sh`) and attaches them to the GitHub release alongside SHA256SUMS.
+# `install-macos.sh`), attaches them to the GitHub release alongside SHA256SUMS, and syncs
+# `Casks/cloudmail.rb` to `ferdousbhai/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is configured.
 # Arch Linux packages and signed pacman repositories are built by packages.yml and signed locally
 # by bin/release.
 on:
@@ -135,10 +136,7 @@ jobs:
           cp dist/macos/cloudmail-macos-arm64.tar.gz dist/
 
           # 3. Stamped Homebrew Cask (`cloudmail.rb`) + macOS release installer (`install-macos.sh`).
-          app_sha="$(awk '{print $1; exit}' dist/macos/SHA256SUMS)"
-          sed -e "s/^  version \".*\"/  version \"${ver}\"/" \
-              -e "s/^  sha256 \".*\"/  sha256 \"${app_sha}\"/" \
-              packaging/homebrew/cloudmail.rb > dist/cloudmail.rb
+          bash packaging/homebrew/stamp-cask.sh "$ver" dist/macos/SHA256SUMS dist/cloudmail.rb
           ruby -c dist/cloudmail.rb
           cp packaging/macos/install.sh dist/install-macos.sh
 
@@ -171,3 +169,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS dist/cloudmail.rb dist/install-macos.sh --clobber --repo "$GITHUB_REPOSITORY"
+
+  update-homebrew-tap:
+    name: Update Homebrew tap
+    needs: [attach]
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: aarch64-apple-darwin
+          path: dist
+
+      - name: Sync Casks/cloudmail.rb to ferdousbhai/homebrew-tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'ferdousbhai/homebrew-tap' }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          expected_sha="$(sha256sum dist/cloudmail-macos-arm64.tar.gz | awk '{print $1}')"
+          grep -qxF "  sha256 \"${expected_sha}\"" dist/cloudmail.rb \
+            || { echo "dist/cloudmail.rb sha256 does not match dist/cloudmail-macos-arm64.tar.gz" >&2; exit 1; }
+          ruby -c dist/cloudmail.rb
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic sync to ${TAP_REPO}."
+            echo "Set a fine-grained PAT secret HOMEBREW_TAP_TOKEN (Contents: write on ${TAP_REPO}) to automate, or run locally:"
+            echo "  bash packaging/homebrew/sync-tap.sh ${ver} dist/cloudmail.rb"
+            exit 0
+          fi
+          GH_TOKEN="$HOMEBREW_TAP_TOKEN" TAP_REPO="$TAP_REPO" \
+            bash packaging/homebrew/sync-tap.sh "$ver" dist/cloudmail.rb
