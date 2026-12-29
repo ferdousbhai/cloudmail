@@ -1,34 +1,61 @@
 # Cloudmail
 
-Unlimited custom-domain email (`*@domain.com`) with a HEY-style **Screener**, web PWA, remote MCP server, CLI, and native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit beta on Apple Silicon macOS), running in your own Cloudflare account with no mail server, IMAP, or third-party mail provider ($0/mo to receive; ~$5/mo Cloudflare Workers Paid to send).
+Self-hosted HEY-style email on Cloudflare: zero Resend, zero mail server, $0/mo to receive / ~$5/mo to send.
 
-**Fastest start (any OS, no terminal):** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) deploys Cloudmail to your Cloudflare account and configures your domains, web PWA, and remote MCP from a browser ([guide](docs/deploy.md)).
+Unlimited custom-domain email (`*@domain.com`) with a DMARC-verified **Screener**, Web PWA, remote MCP server, CLI, and native desktop apps (GTK4 + WebKitGTK on Linux, SwiftUI + AppKit beta on Apple Silicon macOS), running in your own Cloudflare account.
+
+**[Try the live Web PWA demo](https://cloudmail-demo.ferdousbhai.com)** (no sign-in: Screener, Inbox, Reply Later, Set Aside, Search, Compose)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) Deploy to your Cloudflare account from a browser: sets up domains, Web PWA, and remote MCP with no terminal ([guide](docs/deploy.md)).
 
 <sub>Not affiliated with [maillab/cloud-mail](https://github.com/maillab/cloud-mail) or [CloudMailin](https://www.cloudmailin.com). Want a hosted 1-click control plane with managed updates? Upvote [issue #15](https://github.com/ferdousbhai/cloudmail/issues/15).</sub>
 
 <p align="center">
-  <img src="docs/images/cloudmail-inbox.webp" alt="Cloudmail in the Tokyo Night theme: the sidebar, an inbox of four threads, and an open receipt" width="49%">
-  <img src="docs/images/cloudmail-screener.webp" alt="The Screener: two new senders, each with Yes and No" width="49%">
+  <img src="docs/images/cloudmail-web-desktop.webp" alt="Cloudmail Web PWA on desktop: Screener, Inbox, Reply Later, Set Aside, labels, and an open thread with attachments" width="74%">
+  <img src="docs/images/cloudmail-web-mobile.webp" alt="Cloudmail Web PWA on mobile: responsive Inbox with New for you, Previously seen, and Draft badge" width="21%">
 </p>
 
+<p align="center">
+  <img src="docs/images/cloudmail-inbox.webp" alt="Cloudmail desktop app in Tokyo Night: sidebar, inbox threads, and an open receipt" width="49%">
+  <img src="docs/images/cloudmail-screener.webp" alt="Cloudmail Screener: two new senders with Yes and No" width="49%">
+</p>
+
+## How it compares
+
+| | **Cloudmail** | [maillab/cloud-mail](https://github.com/maillab/cloud-mail) | [cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox) | HEY / Google Workspace |
+|---|---|---|---|---|
+| **Cost** | $0/mo receive, ~$5/mo send (3,000/mo incl.) | $0/mo (free tier + Resend) or Workers Paid | Workers Paid + Workers AI | $99/yr (HEY) or $7+/user/mo (Workspace) |
+| **Mail backend** | Native Cloudflare Email Routing + Email Sending (no Resend, no SMTP server) | Cloudflare Email Routing + Resend or Cloudflare Email | Native Cloudflare Email Routing + Email Sending | Hosted proprietary servers |
+| **Screener + DMARC** | HEY-style Screener + DMARC/DKIM/SPF anti-spoofing | No | No | Screener (HEY only); spam filter (Workspace) |
+| **Clients** | Web PWA, CLI (`cmail`), native Linux (GTK4) & macOS (SwiftUI), Omarchy widget | Webmail only | Webmail only | Web, mobile, Electron / IMAP |
+| **AI & MCP** | Remote OAuth 2.1 MCP server + JSON CLI | REST API + Workers AI OTP extraction | Built-in Workers AI agent + Access-gated MCP | Workspace API / CLI (no HEY MCP) |
+| **Multi-user & setup** | 1-click deploy or automated DNS CLI; per-user isolation + shared mailboxes | Manual dashboard setup; multi-admin RBAC | Deploy + manual Access/Routing setup; shared Access boundary | Hosted admin console; per-seat billing |
+
 - **Screener with sender auth**: first-time senders wait for Yes/No; people you email are auto-approved; `:direct` addresses (`support@`) skip screening. Unverified mail (failing DMARC, or aligned DKIM/SPF when no DMARC policy exists) cannot ride on an approval or join existing threads ([docs/screening.md](docs/screening.md)).
-- **Threads, stars, labels**: folders are `screener`, `inbox`, `archive`, and `blocked` (`sent` is a view), with Gmail-style stars and colored labels. Replies without threading headers join by subject if under 7 days old and the sender is already in the thread (never for lists/automated mail).
-- **Multi-domain, catch-all & multi-user**: one inbox across domains; add `*@domain.com` for unlimited addresses on any domain (replies send from the exact receiving address, exact mailboxes override catch-all). Admin can invite others (separate mail/Screener/settings, no Cloudflare account needed) and share role mailboxes like `support@`.
-- **Privacy**: remote images and tracking pixels stay blocked until requested.
+- **Threads, piles, stars, labels**: folders are `screener`, `inbox`, `archive`, and `blocked` (`sent` is a view), with Gmail-style stars, colored labels, and Reply Later / Set Aside / snooze in the Web PWA. Replies without threading headers join by subject if under 7 days old and the sender is already in the thread (never for lists or automated mail).
+- **Multi-domain, catch-all & multi-user**: one inbox across domains; add `*@domain.com` for unlimited addresses (replies send from the exact receiving address; exact mailboxes override catch-all). Admin can invite others (separate mail, Screener, and settings; no Cloudflare account needed) and share role mailboxes like `support@`.
+- **Privacy**: remote images and tracking pixels stay blocked until requested; untrusted HTML renders in JS-disabled sandboxed views with strict CSP.
 
 ## Install
 
 Requirements:
-- **Admin**: a domain (DNS can be moved during setup) and a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included). Desktop/CLI setup also needs Node.js/npm and an OS keyring (Secret Service on Linux, or macOS Keychain on Apple Silicon macOS).
-- **Invited user**: browser only (for the web PWA / MCP), or the CLI/app + OS keyring to [connect](#share-it-with-someone).
+- **Admin**: a domain (DNS can be moved during setup) and a Cloudflare account (free plan receives; Workers Paid ~$5/mo sends, 3,000 emails/mo included). Desktop/CLI setup also needs Node.js/npm and an OS keyring (Secret Service on Linux, macOS Keychain on Apple Silicon macOS).
+- **Invited user**: browser only (Web PWA / MCP), or the CLI/app + OS keyring to [connect](#share-it-with-someone).
 
-**Browser only (any OS — Web PWA + Remote MCP):**
+### Browser only (any OS: Web PWA + Remote MCP)
 
-Click [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) to deploy the Worker into your own Cloudflare account and finish domain/catch-all setup in your browser ([guide](docs/deploy.md)). No local binary required.
+Click [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ferdousbhai/cloudmail/tree/main/worker) to deploy the Worker into your Cloudflare account and finish domain/catch-all setup in a browser ([guide](docs/deploy.md)). No local binary required.
 
-**macOS (Apple Silicon, macOS 15+, CI-built beta — no `sudo`):**
+### macOS (Apple Silicon, macOS 15+, beta)
 
-Download the native `Cloudmail.app` bundle (SwiftUI/AppKit client, bundled `cloudmail` CLI + `cmail` alias, macOS Keychain support, and Worker source) and verify its SHA-256 against `SHA256SUMS` before unpacking:
+Installs `Cloudmail.app` (native SwiftUI/AppKit client), bundled `cloudmail` CLI (`cmail` alias), macOS Keychain support, and Worker source:
+
+```sh
+brew install --cask ferdousbhai/tap/cloudmail
+```
+
+<details>
+<summary>Manual macOS tarball install (verified against SHA256SUMS, no Homebrew or sudo)</summary>
 
 ```sh
 release=https://github.com/ferdousbhai/cloudmail/releases/latest/download
@@ -41,14 +68,9 @@ ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/clo
 ln -sfn ~/Applications/Cloudmail.app/Contents/Helpers/cloudmail ~/.local/bin/cmail
 ```
 
-Or install via Homebrew using the release's stamped Cask (`cloudmail.rb`, template in [`packaging/homebrew/cloudmail.rb`](packaging/homebrew/cloudmail.rb)):
+</details>
 
-```sh
-curl -fsSLO https://github.com/ferdousbhai/cloudmail/releases/latest/download/cloudmail.rb
-brew install --cask ./cloudmail.rb
-```
-
-**Omarchy / Arch Linux (x86_64 and aarch64):**
+### Omarchy / Arch Linux (x86_64 & aarch64)
 
 ```sh
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
@@ -56,7 +78,10 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "6bb2c769370ad247faa1323bf65d55bb79cfe0cb2a07a06de8e26d6a15635837  $f" | sha256sum -c && bash "$f"'
 ```
 
-Downloads `install.sh` to a root-owned temp file, verifies its SHA-256, pins signing key `52130299581DAD685226900CA89CA1A6A1E74251`, adds `[cloudmail]` (or `[cloudmail-aarch64]`), installs `cloudmail` and `npm` from this release (plus an Omarchy pacman refresh hook; pass `--with-skill` or run `cloudmail skill install` to register the [agent skill](skills/cloudmail/SKILL.md)), switches the repo to signed latest releases for ongoing updates (`--pin-release` stays on this release), and starts `cloudmail init` when run in a terminal (`CLOUDMAIL_NO_INIT=1` skips it). Updates arrive via `omarchy update` / `pacman -Syu`. Manual setup ([`packaging/repo/install.sh`](packaging/repo/install.sh)):
+Pins signing key `52130299581DAD685226900CA89CA1A6A1E74251`, adds the signed `[cloudmail]` / `[cloudmail-aarch64]` pacman repo, installs `cloudmail` + `npm`, and starts `cloudmail init` (`CLOUDMAIL_NO_INIT=1` skips it; `--pin-release` stays on this release; pass `--with-skill` or run `cloudmail skill install` for the [agent skill](skills/cloudmail/SKILL.md)). Updates arrive via `omarchy update` / `pacman -Syu`.
+
+<details>
+<summary>Manual pacman setup (Arch / Omarchy)</summary>
 
 ```sh
 repo=cloudmail; [ "$(uname -m)" = aarch64 ] && repo=cloudmail-aarch64
@@ -71,22 +96,32 @@ echo "Include = /etc/pacman.d/$repo.conf" | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu cloudmail npm                # Omarchy: omarchy pkg add cloudmail npm
 ```
 
-**Other Linux (CLI only):** download a standalone Linux CLI release archive (`x86_64` / `aarch64`, linking only glibc and `libcurl.so.4`, with `SHA256SUMS`); keep the unpacked `worker/` directory for `cloudmail setup` (or pass `--worker-dir`). Or build via Cargo from a clone:
+</details>
+
+<details>
+<summary>Other Linux (standalone CLI archive or Cargo)</summary>
+
+Download a standalone Linux CLI release archive (`x86_64` / `aarch64`, linking only glibc and `libcurl.so.4`, with `SHA256SUMS`) from [Releases](https://github.com/ferdousbhai/cloudmail/releases/latest); keep the unpacked `worker/` directory for `cloudmail setup` (or pass `--worker-dir`). Or build via Cargo from a clone:
 
 ```sh
 cargo install --locked --git https://github.com/ferdousbhai/cloudmail cloudmail
 ```
 
-### From source
+</details>
 
-- **Linux**: needs Rust **1.89+** (CLI) / **1.95+** (desktop app), `libcurl`, Node.js, GTK 4.16+, and WebKitGTK 6.0 (Debian 13: `apt install libcurl4-openssl-dev libgtk-4-dev libwebkitgtk-6.0-dev`).
-- **macOS (Apple Silicon, macOS 15+)**: needs Rust **1.89+**, Xcode Command Line Tools (`swift` 6.0+), and Node.js (for `cloudmail setup`). No `sudo` required.
+<details>
+<summary>Build from source (Linux & macOS)</summary>
+
+- **Linux**: Rust **1.89+** (CLI) / **1.95+** (desktop app), `libcurl`, Node.js, GTK 4.16+, and WebKitGTK 6.0 (Debian 13: `apt install libcurl4-openssl-dev libgtk-4-dev libwebkitgtk-6.0-dev`).
+- **macOS (Apple Silicon, macOS 15+)**: Rust **1.89+**, Xcode Command Line Tools (`swift` 6.0+), and Node.js (for `cloudmail setup`). No `sudo` required.
 
 ```sh
 git clone https://github.com/ferdousbhai/cloudmail && cd cloudmail
 ./install.sh                       # Linux: ~/.local/bin + GTK app; macOS: ~/Applications/Cloudmail.app + ~/.local/bin
 # CLOUDMAIL_NO_GTK=1 ./install.sh  # CLI only (macOS: CLOUDMAIL_NO_APP=1)
 ```
+
+</details>
 
 ## Get started
 
@@ -148,7 +183,8 @@ cloudmail watch --folder all                  # real-time push over WebSocket (-
 - **Drafts**: live on the Worker (`5` in the app; threads with pending reply drafts show *Draft* / `has_draft`). Open compose windows also keep a local crash-recovery copy (without attachments) until sent, saved, or discarded.
 - **Desktop links & locale**: register `mailto:` via `xdg-mime default cloudmail.desktop x-scheme-handler/mailto`. `cloudmail open <id>` accepts `t_…` (marks read), `d_…`, `mailto:`, `cloudmail:screener`, and `cloudmail:drafts` (refuses anything else). Follows Omarchy's language and RTL settings live.
 
-Desktop keys (`?` or `F1` in the app; single keys are ignored while typing in search):
+<details>
+<summary>Desktop keyboard shortcuts (<code>?</code> or <code>F1</code> in the app; single keys are ignored while typing in search)</summary>
 
 | Key | Does |
 |---|---|
@@ -180,9 +216,11 @@ Desktop keys (`?` or `F1` in the app; single keys are ignored while typing in se
 
 Archive, Inbox move, and Delete offer a brief Undo toast. Forwarding opens a draft with quoted text and attachments (auto-deleted if closed untouched).
 
+</details>
+
 ## Web client
 
-Browser/mobile PWA served directly from your Worker on your own hostname, with built-in OIDC sign-in (Cloudflare for you, optional Google for invited users).
+Browser/mobile PWA served directly from your Worker on your own hostname, with built-in OIDC sign-in (Cloudflare for you, optional Google for invited users). [Try the live demo](https://cloudmail-demo.ferdousbhai.com).
 
 ```sh
 cloudmail web enable mail.yourdomain.com [--dry-run]     # supports multiple hosts; first is primary
@@ -259,7 +297,7 @@ MCP tools support listing, searching, reading (with `reply_notes`), organizing (
 
 ```text
 sender ─SMTP─▶ Email Routing ─▶ Worker email() ─▶ D1 (threads, FTS) + R2 (raw .eml, attachments)
-CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outbound)
+CLI / desktop app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outbound)
 ```
 
 | Path | Role |
@@ -279,12 +317,6 @@ CLI / GTK app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (outb
 - **Cloudflare plan & beta caps**: sending requires Workers Paid (~$5/mo, 3,000 emails/mo included, then $0.35/1,000); Email Sending caps encoded messages at 5 MiB (~3.5 MiB attachments) and 50 recipients. Receiving and `watch` push fit the free plan.
 - **No mail import**: starts from mail received after setup.
 - **Small-group model**: one admin + invited users + shared mailboxes (forward-only on join); no org roles or groups.
-
-## How it compares
-
-- **[cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox)**: Cloudflare's Workers webmail with built-in Workers AI, one DO per mailbox, and Access auth, requiring manual Email Routing/Service dashboard setup. Cloudmail adds a native Linux app, CLI, Screener, automated DNS/routing/sending setup, and brings-your-own-agent CLI/MCP.
-- **[maillab/cloud-mail](https://github.com/maillab/cloud-mail)**: multi-admin Cloudflare Workers webmail sending via Resend. Pick it for Resend or multi-admin orgs; pick Cloudmail for native Linux + Screener + pure Cloudflare sending.
-- **HEY**: hosted service that inspired the Screener; Cloudmail self-hosts it on your own Cloudflare account.
 
 ## Security notes
 
