@@ -8,8 +8,9 @@
   },
   "scripts": {
     "deploy": "cf deploy",
+    "deploy:demo": "cd demo && vite build && cf deploy --prebuilt",
     "types": "cf workers types",
-    "typecheck": "cf workers types && tsc --noEmit && tsc --noEmit -p web"
+    "typecheck": "cf workers types && tsc --noEmit && tsc --noEmit -p web && tsc --noEmit -p demo"
   },
   "dependencies": {
     "postal-mime": "^4.2.1",
