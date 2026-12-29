@@ -31,7 +31,7 @@ export default {
     const full = withWatchers(env, ctx);
     // Loaded on demand so HTTP requests never initialize tldts's public-suffix trie at cold start.
     const [{ handleEmail }] = await Promise.all([import("./ingest"), migrated(full)]);
-    await handleEmail(message, full);
+    await handleEmail(message, full, ctx);
   },
 } satisfies ExportedHandler<Env>;
 

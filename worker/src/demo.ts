@@ -194,7 +194,7 @@ export async function handleDemo(req: Request): Promise<Response> {
   }
 
   // Static PWA assets & HTML app routes.
-  if (!path.startsWith("/api/") && path !== "/auth/logout") {
+  if (!path.startsWith("/api/") && path !== "/auth/logout" && !path.startsWith("/auth/passkey/")) {
     if (method !== "GET" && method !== "HEAD") return withHeaders(error("method not allowed", 405));
     const file = FILES[path];
     if (file) return staticFile(req, path, url, file);

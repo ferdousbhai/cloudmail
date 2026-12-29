@@ -1460,6 +1460,7 @@ export function createDemoEngine(now = Date.now(), origin = "") {
       const out = {
         user: USER,
         identities: MAILBOXES.map(({ name, email }) => ({ name, email })),
+        shared_mailboxes: [],
         counts: getCounts(),
         labels: listLabels(),
         view,
@@ -1481,6 +1482,59 @@ export function createDemoEngine(now = Date.now(), origin = "") {
       }
       return { status: 200, data: out };
     }
+
+    if (M === "GET" && path === "/api/contacts") {
+      const q = norm(params.get("q") ?? "");
+      const limit = Math.max(1, Math.min(Math.trunc(Number(params.get("limit"))) || 15, 50));
+      const own = new Set(MAILBOXES.filter((b) => !isCatchAll(b.email)).map((b) => b.email));
+      const blocked = new Set([...senders.values()].filter((s) => s.status === "blocked").map((s) => s.email));
+      /** @type {Map<string, {email: string, name: string}>} */
+      const byEmail = new Map();
+      const add = (/** @type {string} */ rawEmail, /** @type {string} */ rawName) => {
+        const email = norm(rawEmail);
+        if (!email || !isConcreteEmail(email) || own.has(email) || blocked.has(email)) return;
+        const name = String(rawName ?? "").trim();
+        const prev = byEmail.get(email);
+        if (!prev || (!prev.name && name)) byEmail.set(email, { email, name });
+      };
+      for (const s of senders.values()) if (s.status === "approved") add(s.email, s.name);
+      for (const msg of messagesMap.values()) {
+        const t = threadsMap.get(msg.thread_id);
+        if (t?.folder === "blocked") continue;
+        add(msg.from.email, msg.from.name);
+        for (const a of [...msg.to, ...msg.cc]) add(a.email, a.name);
+      }
+      const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+      const contacts = [...byEmail.values()]
+        .filter((c) => {
+          if (!tokens.length) return true;
+          const hay = `${c.name.toLowerCase()} ${c.email}`;
+          return tokens.every((tok) => hay.includes(tok));
+        })
+        .slice(0, limit);
+      return { status: 200, data: { contacts } };
+    }
+
+    if (M === "GET" && (m = path.match(/^\/api\/threads\/([\w-]+)\/collab$/))) {
+      if (!threadsMap.has(m[1])) return { status: 404, error: "not found" };
+      return { status: 200, data: { shared: false } };
+    }
+
+    if (M === "GET" && (m = path.match(/^\/api\/messages\/([\w-]+)\/invite$/))) {
+      if (!messagesMap.has(m[1])) return { status: 404, error: "not found" };
+      return { status: 200, data: { invite: null } };
+    }
+
+    if (M === "GET" && path === "/api/push/key") return { status: 200, data: { public_key: "" } };
+    if (path === "/api/push/subscriptions") {
+      if (M === "GET") return { status: 200, data: { subscriptions: [] } };
+      if (M === "POST" || M === "DELETE") return { status: 200, data: { ok: true } };
+    }
+    if (M === "DELETE" && /^\/api\/push\/subscriptions\/[^/]+$/.test(path)) return { status: 200, data: { ok: true } };
+
+    if (M === "GET" && path === "/api/web/passkeys") return { status: 200, data: { passkeys: [] } };
+    if (M === "DELETE" && /^\/api\/web\/passkeys\/[\w-]+$/.test(path)) return { status: 200, data: { ok: true } };
+    if (path.startsWith("/auth/passkey/")) return { status: 400, error: "Passkeys aren't available in the demo." };
 
     if (M === "GET" && path === "/api/screener") {
       return { status: 200, data: { senders: listScreener() } };

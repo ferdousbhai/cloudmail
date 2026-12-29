@@ -158,9 +158,10 @@ export async function revokeUser(env: Env, user: UserRow, purge: boolean): Promi
   await env.DB.batch([
     env.DB.prepare("UPDATE users SET token_hash = NULL, invite_hash = NULL, invite_expires_at = NULL, revoked_at = ? WHERE id = ?").bind(Date.now(), user.id),
     env.DB.prepare("DELETE FROM tokens WHERE user_id = ?").bind(user.id),
-    // The web client too: their browsers' sessions and passkeys end now.
+    // The web client too: their browsers' sessions, passkeys, and Web Push subscriptions end now.
     env.DB.prepare("DELETE FROM web_sessions WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM web_passkeys WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").bind(user.id),
     // And every app they let in through MCP (oauth.ts), with its tokens and any code not yet traded.
     env.DB.prepare("DELETE FROM mcp_tokens WHERE grant_id IN (SELECT id FROM mcp_grants WHERE user_id = ?)").bind(user.id),
     env.DB.prepare("DELETE FROM mcp_grants WHERE user_id = ?").bind(user.id),
@@ -199,6 +200,7 @@ export async function revokeUser(env: Env, user: UserRow, purge: boolean): Promi
          AND NOT EXISTS (SELECT 1 FROM mailbox_members x WHERE x.email = mailboxes.email AND x.user_id != ?1)`,
     ).bind(user.id),
     env.DB.prepare("DELETE FROM mailbox_members WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("UPDATE shared_thread_state SET assignee_user_id = NULL WHERE assignee_user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM web_logins WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
   ]);

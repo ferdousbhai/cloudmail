@@ -65,7 +65,7 @@ export function bootDemo(createEngine) {
       return realFetch(input, init);
     }
 
-    if (!path.startsWith("/api/") && path !== "/auth/logout") {
+    if (!path.startsWith("/api/") && path !== "/auth/logout" && !path.startsWith("/auth/passkey/")) {
       return realFetch(input, init);
     }
 
@@ -242,7 +242,7 @@ export function bootDemo(createEngine) {
       label.className = "label";
       label.textContent = "GitHub ↗";
       gh.append(label);
-      who.append(gh);
+      (who.querySelector(".who-actions") ?? who).append(gh);
     }
   }
 

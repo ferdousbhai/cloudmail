@@ -92,6 +92,10 @@ const PATHS = {
   forward: "M15 14l5-5-5-5 M20 9H9a5 5 0 0 0-5 5v4",
   plus: "M12 5v14 M5 12h14",
   signout: "M9 21H5V3h4 M16 17l5-5-5-5 M21 12H9",
+  key: "M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8z M15.5 7.5l3 3 M18 5l2.5 2.5",
+  bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0",
+  calendar: "M3 4h18v18H3z M16 2v4 M8 2v4 M3 10h18",
+  note: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
 };
 /** @type {Partial<Record<keyof typeof PATHS, SVGSVGElement>>} */
 const ICON_CACHE = {};
@@ -148,6 +152,21 @@ function addr(a) {
 }
 /** @param {{name?: string, email: string}} a */
 const who = (a) => a.name || a.email;
+/** @param {string} s */
+function fromB64Url(s) {
+  const p = s.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(p + "===".slice((p.length + 3) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+/** @param {ArrayBuffer | Uint8Array} buf */
+function toB64Url(buf) {
+  const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 
 // ---------- the API ----------
 
@@ -171,13 +190,14 @@ const pendingEchoes = [];
 function notifiesWatchers(method, path, body) {
   if (method === "GET" || method === "HEAD") return false;
   const clean = path.split("?")[0];
-  if (method === "DELETE") return /^\/api\/(threads|labels|drafts)\/[^/]+$/.test(clean);
+  if (method === "DELETE") return /^\/api\/(threads|labels|drafts)\/[^/]+$/.test(clean) || /^\/api\/threads\/[\w-]+\/notes\/[\w-]+$/.test(clean);
   if (method === "PATCH") return /^\/api\/(labels|drafts)\/[^/]+$/.test(clean);
   if (method !== "POST") return false;
   if (clean === "/api/send" || clean === "/api/labels" || clean === "/api/drafts") return true;
   if (/^\/api\/senders\/[^/]+$/.test(clean)) return true;
   if (/^\/api\/drafts\/[\w-]+\/send$/.test(clean)) return true;
-  if (/^\/api\/threads\/[\w-]+\/(move|read|star)$/.test(clean)) return true;
+  if (/^\/api\/threads\/[\w-]+\/(move|read|star|assign|notes)$/.test(clean)) return true;
+  if (/^\/api\/messages\/[\w-]+\/rsvp$/.test(clean)) return true;
   if (/^\/api\/threads\/[\w-]+\/labels$/.test(clean)) return Boolean(body?.add?.length || body?.remove?.length);
   return false;
 }
@@ -276,10 +296,14 @@ const S = {
   /** Messages unfolded by hand. */ unfolded: new Set(),
   /** @type {Record<string, number>} */ counts: {},
   /** @type {{name: string, email: string}[]} */ identities: [],
+  /** Mailboxes shared by >1 active user (empty on personal accounts). @type {string[]} */ sharedMailboxes: [],
   /** The user's labels, with their counts. @type {Label[]} */ labels: [],
   /** The label whose threads are listed (its ID), in the view `label`. */ label: "",
   /** Whose mail this is: the signed-in user's name. */
   me: "",
+  /** Whether this browser currently has an active Web Push subscription. */
+  pushOn: false,
+  pushBusy: false,
   /** @type {(() => Promise<void>)|null} */ undo: null,
   listSeq: 0,
   threadSeq: 0,
@@ -390,8 +414,28 @@ function renderSide() {
       "div",
       { class: "who" },
       h("div", { class: "who-name" }, S.me ? `Signed in as ${S.me}` : ""),
-      h("button", { class: "tool", onclick: showKeys, title: "Keyboard shortcuts (?)" }, icon("keys"), h("span", { class: "label" }, "Shortcuts")),
-      h("button", { class: "tool", onclick: signOut, title: "Sign out of Cloudmail in this browser" }, icon("signout"), h("span", { class: "label" }, "Sign out")),
+      h(
+        "div",
+        { class: "who-actions" },
+        h("button", { class: "tool", onclick: passkeysDialog, title: "Manage passkeys" }, icon("key"), h("span", { class: "label" }, "Passkeys")),
+        pushSupported()
+          ? h(
+              "button",
+              {
+                class: `tool${S.pushOn ? " on" : ""}`,
+                onclick: togglePush,
+                disabled: S.pushBusy || undefined,
+                title: S.pushOn ? "Notifications on" : "Enable notifications",
+                "aria-label": S.pushOn ? "Notifications on" : "Enable notifications",
+                "aria-pressed": String(S.pushOn),
+              },
+              icon("bell"),
+              h("span", { class: "label" }, "Alerts"),
+            )
+          : null,
+        h("button", { class: "tool", onclick: showKeys, title: "Keyboard shortcuts (?)" }, icon("keys"), h("span", { class: "label" }, "Shortcuts")),
+        h("button", { class: "tool", onclick: signOut, title: "Sign out of Cloudmail in this browser" }, icon("signout"), h("span", { class: "label" }, "Sign out")),
+      ),
     ),
   );
   const unread = c.inbox_unread || 0;
@@ -448,7 +492,8 @@ function parseLocation() {
   const path = location.pathname.replace(/\/+$/, "") || "/";
   const view = /** @type {ViewName} */ (Object.keys(VIEWS).find((v) => VIEWS[/** @type {ViewName} */ (v)].path === path) ?? "inbox");
   const params = new URLSearchParams(location.search);
-  return { view, q: params.get("q") ?? "", label: params.get("l") ?? "", thread: params.get("t") };
+  const hashThread = (location.hash || "").match(/^#thread=([\w-]+)$/)?.[1] ?? null;
+  return { view, q: params.get("q") ?? "", label: params.get("l") ?? "", thread: params.get("t") || params.get("thread") || hashThread };
 }
 
 function fromLocation() {
@@ -576,10 +621,11 @@ async function idbReadBoot(loc) {
  * @param {Record<string, number>} counts
  * @param {Label[]} labels
  * @param {number} [epoch]
+ * @param {string[]} [sharedMailboxes]
  */
-function idbSaveBootSnapshot(account, identities, counts, labels, epoch = cacheEpoch) {
+function idbSaveBootSnapshot(account, identities, counts, labels, epoch = cacheEpoch, sharedMailboxes = S.sharedMailboxes) {
   if (!account) return Promise.resolve();
-  return idbPut("meta", { key: "boot", account, identities, counts, labels, updatedAt: Date.now() }, epoch);
+  return idbPut("meta", { key: "boot", account, identities, sharedMailboxes, counts, labels, updatedAt: Date.now() }, epoch);
 }
 
 /** @param {ViewName} view @param {string} label @param {any[]} items @param {boolean} hasMore @param {number} [epoch] */
@@ -1097,6 +1143,12 @@ const PREVIEWABLE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text
 const threadCache = new Map();
 /** Bounded LRU of live mounted `.thread-pane` DOM subtrees so revisiting a thread reuses its sandboxed iframes. @type {Map<string, HTMLElement>} */
 const threadPanes = new Map();
+/** Cached calendar invite payloads by message ID. @type {Map<string, {invite: any, attachment_id?: string, filename?: string, rsvp?: string}>} */
+const inviteCache = new Map();
+/** Cached shared-mailbox collaboration state by thread ID. @type {Map<string, any>} */
+const collabCache = new Map();
+/** Thread IDs whose internal notes drawer is currently open. @type {Set<string>} */
+const notesOpen = new Set();
 
 /** @param {string} id @returns {ThreadData|null} */
 function cacheGet(id) {
@@ -1122,6 +1174,8 @@ function cacheSet(id, data) {
 function evictThread(id, { persist = false } = {}) {
   const prev = threadCache.get(id);
   const mids = prev ? (prev.messages ?? []).map((m) => m.id).filter(Boolean) : [];
+  for (const mid of mids) inviteCache.delete(mid);
+  collabCache.delete(id);
   threadCache.delete(id);
   const pane = threadPanes.get(id);
   if (pane) {
@@ -1133,6 +1187,9 @@ function evictThread(id, { persist = false } = {}) {
 
 function clearThreadCache() {
   threadCache.clear();
+  inviteCache.clear();
+  collabCache.clear();
+  notesOpen.clear();
   for (const pane of threadPanes.values()) pane.remove();
   threadPanes.clear();
   S.images.clear();
@@ -1187,7 +1244,8 @@ function showPlaceholder(...kids) {
 function finishOpenThread(id, data, { markRead }) {
   S.open = data;
   const url = new URL(location.href);
-  if (url.searchParams.get("t") !== id) {
+  if (url.searchParams.get("t") !== id || url.searchParams.has("thread")) {
+    url.searchParams.delete("thread");
     url.searchParams.set("t", id);
     history.replaceState(null, "", url.pathname + url.search);
   }
@@ -1353,7 +1411,16 @@ function renderThread() {
       "div",
       { class: "thread-pane", "data-thread-id": thread.id },
       bar,
-      h("div", { class: "thread" }, h("h2", null, thread.subject), metaLine, h("div", { class: "notice-slot" }), h("div", { class: "msgs" }), h("div", { class: "drafts-slot" })),
+      h(
+        "div",
+        { class: "thread" },
+        h("h2", null, thread.subject),
+        metaLine,
+        h("div", { class: "collab-slot" }),
+        h("div", { class: "notice-slot" }),
+        h("div", { class: "msgs" }),
+        h("div", { class: "drafts-slot" }),
+      ),
     );
     els.read.append(pane);
     threadPanes.set(thread.id, pane);
@@ -1372,6 +1439,17 @@ function renderThread() {
     const heading = pane.querySelector(".thread > h2");
     if (heading && heading.textContent !== thread.subject) heading.textContent = thread.subject;
     pane.querySelector(".thread > .meta-line")?.replaceWith(metaLine);
+  }
+
+  const collabSlot = pane.querySelector(".collab-slot");
+  if (collabSlot) {
+    if (isSharedThread(thread)) {
+      const cachedCollab = collabCache.get(thread.id);
+      if (cachedCollab) renderCollabSlot(collabSlot, thread.id, cachedCollab);
+      else loadCollab(thread.id);
+    } else if (collabSlot.firstChild) {
+      collabSlot.replaceChildren();
+    }
   }
 
   const noticeSlot = pane.querySelector(".notice-slot");
@@ -1488,6 +1566,16 @@ function messageView(m, unfolded, images) {
     }
   });
   const files = m.attachments.filter((/** @type {any} */ a) => !a.inline);
+  let inviteSlot = null;
+  let shownFiles = files;
+  if (hasCalendarAttachment(m)) {
+    const cachedInv = inviteCache.get(m.id);
+    if (cachedInv?.invite && cachedInv.attachment_id) {
+      shownFiles = files.filter((/** @type {any} */ a) => a.id !== cachedInv.attachment_id);
+    }
+    inviteSlot = h("div", { class: "invite-slot" });
+    populateInviteSlot(inviteSlot, m);
+  }
   return h(
     "article",
     { class: "msg", "data-msg-id": m.id, "data-unfolded": "1", "data-images": images ? "1" : "0" },
@@ -1499,9 +1587,370 @@ function messageView(m, unfolded, images) {
       toLine ? h("div", { class: "to" }, toLine) : null,
       warn,
     ),
+    inviteSlot,
     frame,
-    files.length ? h("div", { class: "atts" }, files.map(attachmentChip)) : null,
+    shownFiles.length ? h("div", { class: "atts" }, shownFiles.map(attachmentChip)) : null,
   );
+}
+
+// ---------- calendar invites (.ics) ----------
+
+/** @param {any} m */
+function hasCalendarAttachment(m) {
+  return (m.attachments ?? []).some((/** @type {any} */ a) => {
+    const mime = (a.mime_type || "").trim().toLowerCase();
+    return mime === "text/calendar" || mime.startsWith("text/calendar;") || mime === "application/ics" || (a.filename || "").trim().toLowerCase().endsWith(".ics");
+  });
+}
+
+const calDateUtcFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+const calTimeUtcFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+const calDateLocalFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+
+/** @param {string} iso */
+function parseDateOnlyUtc(iso) {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+}
+
+/** @param {string} iso */
+function parseWallUtc(iso) {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/);
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]))) : null;
+}
+
+/** @param {any} inv */
+function formatInviteTime(inv) {
+  if (!inv?.start) return "";
+  if (inv.all_day) {
+    const s = parseDateOnlyUtc(inv.start);
+    if (!s) return `${inv.start} · All day`;
+    let range = calDateUtcFmt.format(s);
+    if (inv.end) {
+      const e = parseDateOnlyUtc(inv.end);
+      if (e) {
+        const last = new Date(e.getTime() - 864e5);
+        if (last.getTime() > s.getTime()) range = `${range} – ${calDateUtcFmt.format(last)}`;
+      }
+    }
+    return `${range} · All day`;
+  }
+  if (inv.start.endsWith("Z")) {
+    const s = new Date(inv.start);
+    if (Number.isNaN(s.getTime())) return inv.start;
+    const e = inv.end ? new Date(inv.end) : null;
+    const validEnd = e && !Number.isNaN(e.getTime()) ? e : null;
+    const sameDay = validEnd && s.getFullYear() === validEnd.getFullYear() && s.getMonth() === validEnd.getMonth() && s.getDate() === validEnd.getDate();
+    if (sameDay && validEnd) return `${calDateLocalFmt.format(s)} · ${timeFmt.format(s)} – ${timeFmt.format(validEnd)}`;
+    return validEnd ? `${fullFmt.format(s)} – ${fullFmt.format(validEnd)}` : fullFmt.format(s);
+  }
+  const s = parseWallUtc(inv.start);
+  if (!s) return inv.tzid ? `${inv.start} (${inv.tzid})` : inv.start;
+  const e = inv.end ? parseWallUtc(inv.end) : null;
+  const sameDay = e && s.getUTCFullYear() === e.getUTCFullYear() && s.getUTCMonth() === e.getUTCMonth() && s.getUTCDate() === e.getUTCDate();
+  const base = sameDay && e
+    ? `${calDateUtcFmt.format(s)} · ${calTimeUtcFmt.format(s)} – ${calTimeUtcFmt.format(e)}`
+    : e
+      ? `${calDateUtcFmt.format(s)} ${calTimeUtcFmt.format(s)} – ${calDateUtcFmt.format(e)} ${calTimeUtcFmt.format(e)}`
+      : `${calDateUtcFmt.format(s)} · ${calTimeUtcFmt.format(s)}`;
+  return inv.tzid ? `${base} (${inv.tzid})` : base;
+}
+
+/** @param {any} inv */
+function initialRsvpStatus(inv) {
+  const own = new Set(S.identities.map((i) => i.email.toLowerCase()));
+  const me = (inv.attendees ?? []).find((/** @type {any} */ a) => own.has((a.email || "").toLowerCase()));
+  const p = (me?.partstat || "").toUpperCase();
+  if (p === "ACCEPTED") return "accepted";
+  if (p === "TENTATIVE") return "tentative";
+  if (p === "DECLINED") return "declined";
+  return "";
+}
+
+/** @param {HTMLElement} slot @param {any} m */
+function populateInviteSlot(slot, m) {
+  const cached = inviteCache.get(m.id);
+  if (cached) {
+    renderInviteCard(slot, m.id, cached);
+    return;
+  }
+  const epoch = cacheEpoch;
+  api(`/api/messages/${m.id}/invite`)
+    .then((data) => {
+      if (epoch !== cacheEpoch) return;
+      const entry = {
+        invite: data.invite ?? null,
+        attachment_id: data.attachment_id,
+        filename: data.filename,
+        rsvp: data.invite ? initialRsvpStatus(data.invite) : "",
+      };
+      inviteCache.set(m.id, entry);
+      renderInviteCard(slot, m.id, entry);
+    })
+    .catch(() => {});
+}
+
+/** @param {HTMLElement} slot @param {string} msgId @param {{invite: any, attachment_id?: string, filename?: string, rsvp?: string}} entry */
+function renderInviteCard(slot, msgId, entry) {
+  const inv = entry.invite;
+  if (!inv) {
+    slot.replaceChildren();
+    return;
+  }
+  const cancelled = inv.status === "CANCELLED" || inv.method === "CANCEL";
+  const whenText = formatInviteTime(inv);
+  const canRsvp = !cancelled && Boolean(inv.organizer?.email);
+  let busy = false;
+  const statusLabels = { accepted: "Accepted", tentative: "Maybe", declined: "Declined" };
+  const activeTag = cancelled
+    ? h("span", { class: "tag warn" }, "Cancelled")
+    : entry.rsvp && statusLabels[/** @type {keyof typeof statusLabels} */ (entry.rsvp)]
+      ? h("span", { class: "tag" }, statusLabels[/** @type {keyof typeof statusLabels} */ (entry.rsvp)])
+      : null;
+
+  const partIcon = (/** @type {string} */ p) => (p === "ACCEPTED" ? "✓ " : p === "TENTATIVE" ? "? " : p === "DECLINED" ? "✗ " : "");
+  const attendees = inv.attendees ?? [];
+  const shownAtt = attendees.slice(0, 6).map((/** @type {any} */ a) => `${partIcon(a.partstat)}${who(a)}`);
+  if (attendees.length > 6) shownAtt.push(`+${attendees.length - 6} more`);
+
+  /** @param {"accepted"|"tentative"|"declined"} status */
+  const sendRsvp = async (status) => {
+    if (busy) return;
+    busy = true;
+    for (const b of slot.querySelectorAll(".rsvp-btn")) /** @type {HTMLButtonElement} */ (b).disabled = true;
+    try {
+      await api(`/api/messages/${msgId}/rsvp`, { method: "POST", body: { status } });
+      entry.rsvp = status;
+      toast(status === "accepted" ? "Accepted." : status === "tentative" ? "Marked maybe." : "Declined.");
+      renderInviteCard(slot, msgId, entry);
+      if (S.open) openThread(S.open.thread.id, { force: true });
+    } catch (e) {
+      toast(e.message, { bad: true });
+      for (const b of slot.querySelectorAll(".rsvp-btn")) /** @type {HTMLButtonElement} */ (b).disabled = false;
+    } finally {
+      busy = false;
+    }
+  };
+
+  /** @param {"accepted"|"tentative"|"declined"} status @param {string} label @param {string} tone */
+  const rsvpBtn = (status, label, tone) =>
+    h(
+      "button",
+      {
+        class: `rsvp-btn ${tone}${entry.rsvp === status ? " on" : ""}`,
+        "aria-pressed": String(entry.rsvp === status),
+        onclick: () => sendRsvp(status),
+      },
+      label,
+    );
+
+  fill(
+    slot,
+    h(
+      "section",
+      { class: "invite-card", "aria-label": "Calendar invite" },
+      h("div", { class: "invite-head" }, icon("calendar"), h("span", { class: "invite-title" }, inv.summary || "Calendar invite"), activeTag),
+      whenText ? h("div", { class: "invite-when" }, whenText) : null,
+      h(
+        "div",
+        { class: "invite-meta" },
+        inv.location ? h("div", null, h("strong", null, "Where: "), inv.location) : null,
+        inv.organizer?.email ? h("div", null, h("strong", null, "Organizer: "), addr(inv.organizer)) : null,
+        shownAtt.length ? h("div", null, h("strong", null, "Attendees: "), shownAtt.join(", ")) : null,
+      ),
+      h(
+        "div",
+        { class: "invite-actions" },
+        canRsvp ? [rsvpBtn("accepted", "Accept", "yes"), rsvpBtn("tentative", "Maybe", "maybe"), rsvpBtn("declined", "Decline", "no")] : null,
+        entry.attachment_id
+          ? h("a", { class: "invite-dl", href: `/api/attachments/${entry.attachment_id}`, download: entry.filename || "invite.ics" }, "Download .ics")
+          : null,
+      ),
+    ),
+  );
+  // Avoid repeating the same .ics download chip below the body once the invite card shows Download .ics.
+  if (entry.attachment_id && slot.parentNode instanceof Element) {
+    const dup = slot.parentNode.querySelector(`[data-att-id="${CSS.escape(entry.attachment_id)}"]`);
+    if (dup) {
+      const parent = dup.parentNode;
+      dup.remove();
+      if (parent instanceof Element && !parent.children.length) parent.remove();
+    }
+  }
+}
+
+// ---------- shared-mailbox collaboration ----------
+
+/** @param {Thread|null|undefined} thread */
+function isSharedThread(thread) {
+  if (!S.sharedMailboxes.length || !thread?.to_address) return false;
+  const exact = thread.to_address.trim().toLowerCase();
+  if (!exact) return false;
+  if (S.sharedMailboxes.includes(exact)) return true;
+  if (S.identities.some((i) => i.email.toLowerCase() === exact)) return false;
+  const at = exact.lastIndexOf("@");
+  return at > 0 && S.sharedMailboxes.includes(`*@${exact.slice(at + 1)}`);
+}
+
+/** @type {Map<string, number>} */
+const collabSeqs = new Map();
+
+/** @param {string} threadId @param {{force?: boolean}} [opts] */
+async function loadCollab(threadId, { force = false } = {}) {
+  if (!force && collabCache.has(threadId)) return;
+  const seq = (collabSeqs.get(threadId) ?? 0) + 1;
+  collabSeqs.set(threadId, seq);
+  const epoch = cacheEpoch;
+  try {
+    const state = await api(`/api/threads/${threadId}/collab`);
+    if (epoch !== cacheEpoch || collabSeqs.get(threadId) !== seq) return;
+    collabCache.set(threadId, state);
+    const pane = threadPanes.get(threadId);
+    const slot = pane?.querySelector(".collab-slot");
+    if (slot) renderCollabSlot(slot, threadId, state);
+  } catch {
+    // Non-shared or inaccessible thread: keep UI quiet.
+  }
+}
+
+/** @param {{user: string, updated_at: number}[]} list */
+function formatDraftingBanner(list) {
+  const names = list.map((d) => d.user).filter(Boolean);
+  if (names.length === 1) return `${names[0]} is drafting a reply`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} are drafting a reply`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} others are drafting a reply`;
+}
+
+/** @param {Element} slot @param {string} threadId @param {any} state */
+function renderCollabSlot(slot, threadId, state) {
+  if (!state?.shared) {
+    slot.replaceChildren();
+    return;
+  }
+  const open = notesOpen.has(threadId);
+  const prevNoteEl = /** @type {HTMLTextAreaElement|null} */ (slot.querySelector(".collab-note-form textarea"));
+  const prevNoteText = prevNoteEl?.value ?? "";
+  const hadNoteFocus = Boolean(prevNoteEl && document.activeElement === prevNoteEl);
+  const assign = async (/** @type {string|null} */ user) => {
+    try {
+      const r = await api(`/api/threads/${threadId}/assign`, { method: "POST", body: { user } });
+      state.assignee = r.assignee ?? null;
+      collabCache.set(threadId, state);
+      renderCollabSlot(slot, threadId, state);
+    } catch (e) {
+      toast(e.message, { bad: true });
+      renderCollabSlot(slot, threadId, state);
+    }
+  };
+
+  const select = h(
+    "select",
+    {
+      "aria-label": "Assignee",
+      onchange: (/** @type {any} */ e) => assign(e.target.value || null),
+    },
+    h("option", { value: "", selected: !state.assignee }, "Unassigned"),
+    (state.members ?? []).map((/** @type {string} */ m) => h("option", { value: m, selected: state.assignee === m }, m)),
+  );
+
+  const noteInput = open
+    ? h("textarea", {
+        rows: 2,
+        placeholder: "Add a note…",
+        "aria-label": "Internal note",
+        value: prevNoteText,
+        onkeydown: (/** @type {KeyboardEvent} */ e) => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            submitNote();
+          }
+        },
+      })
+    : null;
+  if (noteInput && prevNoteText) noteInput.value = prevNoteText;
+
+  const submitNote = async () => {
+    const body = (noteInput?.value ?? "").trim();
+    if (!body) return;
+    try {
+      const r = await api(`/api/threads/${threadId}/notes`, { method: "POST", body: { body } });
+      if (noteInput) noteInput.value = "";
+      state.notes = [...(state.notes ?? []), r.note];
+      collabCache.set(threadId, state);
+      renderCollabSlot(slot, threadId, state);
+      slot.querySelector("textarea")?.focus();
+    } catch (e) {
+      toast(e.message, { bad: true });
+    }
+  };
+
+  const deleteNote = async (/** @type {string} */ noteId) => {
+    try {
+      await api(`/api/threads/${threadId}/notes/${noteId}`, { method: "DELETE" });
+      state.notes = (state.notes ?? []).filter((/** @type {any} */ n) => n.id !== noteId);
+      collabCache.set(threadId, state);
+      renderCollabSlot(slot, threadId, state);
+    } catch (e) {
+      toast(e.message, { bad: true });
+    }
+  };
+
+  const noteCount = (state.notes ?? []).length;
+  const shownTo = (S.open?.thread.id === threadId ? S.open.thread.to_address : "")?.trim().toLowerCase() ?? "";
+  const showMailbox = state.mailbox && state.mailbox.toLowerCase() !== shownTo;
+  fill(
+    slot,
+    h(
+      "section",
+      { class: "collab", "aria-label": "Shared mailbox" },
+      h(
+        "div",
+        { class: "collab-bar" },
+        showMailbox ? h("span", { class: "collab-box" }, state.mailbox) : null,
+        h("label", { class: "collab-assign" }, "Assigned", select),
+        S.me && state.assignee !== S.me ? h("button", { class: "collab-claim", onclick: () => assign(S.me) }, "Claim") : null,
+        h(
+          "button",
+          {
+            class: `collab-notes-btn${open ? " on" : ""}`,
+            "aria-expanded": String(open),
+            onclick: () => {
+              if (open) notesOpen.delete(threadId);
+              else notesOpen.add(threadId);
+              renderCollabSlot(slot, threadId, state);
+              if (!open) slot.querySelector("textarea")?.focus();
+            },
+          },
+          icon("note"),
+          noteCount ? `Notes (${noteCount})` : "Notes",
+        ),
+      ),
+      state.drafting?.length ? h("div", { class: "collab-drafting", role: "status" }, formatDraftingBanner(state.drafting)) : null,
+      open
+        ? h(
+            "div",
+            { class: "collab-notes" },
+            h("div", { class: "collab-notes-head" }, "Internal notes — never emailed"),
+            (state.notes ?? []).map((/** @type {any} */ n) =>
+              h(
+                "div",
+                { class: "collab-note", "data-note-id": n.id },
+                h(
+                  "div",
+                  { class: "collab-note-head" },
+                  h("strong", null, n.author),
+                  h("span", { class: "date", title: fullFmt.format(n.created_at) }, when(n.created_at)),
+                  n.mine ? h("button", { class: "collab-note-del", onclick: () => deleteNote(n.id) }, "Delete") : null,
+                ),
+                h("div", { class: "collab-note-body" }, n.body),
+              ),
+            ),
+            h("div", { class: "collab-note-form" }, noteInput, h("button", { class: "send", onclick: submitNote }, "Add")),
+          )
+        : null,
+    ),
+  );
+  if (hadNoteFocus && noteInput) noteInput.focus();
 }
 
 /** @param {HTMLIFrameElement} frame */
@@ -1658,7 +2107,7 @@ function attachmentChip(a) {
   const previewable = PREVIEWABLE.test(a.mime_type);
   return h(
     "div",
-    { class: "att" },
+    { class: "att", "data-att-id": a.id },
     a.mime_type.startsWith("image/") && previewable
       ? h("img", { class: "thumb", src: `/api/attachments/${a.id}/preview`, alt: "", width: 36, height: 36, loading: "lazy", decoding: "async" })
       : icon("clip"),
@@ -2210,6 +2659,199 @@ function showKeys() {
 }
 
 let signedOutShown = false;
+
+// ---------- passkeys & web push ----------
+
+function pushSupported() {
+  return typeof window !== "undefined" && "PushManager" in window && "Notification" in window && "serviceWorker" in navigator;
+}
+
+async function syncPushState() {
+  if (!pushSupported()) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    const on = Boolean(sub);
+    if (on !== S.pushOn) {
+      S.pushOn = on;
+      renderSide();
+    }
+  } catch {
+    // Service worker not available (e.g. private browsing).
+  }
+}
+
+async function togglePush() {
+  if (!pushSupported() || S.pushBusy) return;
+  S.pushBusy = true;
+  renderSide();
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    if (existing) {
+      const endpoint = existing.endpoint;
+      await existing.unsubscribe();
+      await api("/api/push/subscriptions", { method: "DELETE", body: { endpoint } }).catch(() => {});
+      S.pushOn = false;
+      toast("Notifications off.");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      toast("Notifications are blocked in browser settings.", { bad: true });
+      return;
+    }
+    const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (perm !== "granted") {
+      toast("Notifications not allowed.");
+      return;
+    }
+    const { public_key } = await api("/api/push/key");
+    if (!public_key) {
+      toast("Notifications aren't available here.");
+      return;
+    }
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: fromB64Url(public_key),
+    });
+    const j = sub.toJSON();
+    await api("/api/push/subscriptions", {
+      method: "POST",
+      body: { endpoint: j.endpoint, keys: j.keys, label: (navigator.platform || "Browser").slice(0, 64) },
+    });
+    S.pushOn = true;
+    toast("Notifications on.");
+  } catch (e) {
+    toast(e?.message || "Couldn't update notifications.", { bad: true });
+  } finally {
+    S.pushBusy = false;
+    renderSide();
+  }
+}
+
+function passkeysDialog() {
+  closeMenus();
+  const listEl = h("div", { class: "pk-list" }, h("div", { class: "pk-empty" }, "Loading…"));
+  const nameInput = h("input", { type: "text", maxlength: 64, placeholder: "Device name", "aria-label": "Passkey name", autocomplete: "off" });
+  const addBtn = h("button", { class: "send", onclick: () => addPasskey() }, "Add passkey");
+  const canCreate = Boolean(typeof window !== "undefined" && "PublicKeyCredential" in window && navigator.credentials?.create);
+  const close = () => scrim.remove();
+
+  const renderList = (/** @type {any[]} */ keys) => {
+    if (!keys.length) {
+      fill(listEl, h("div", { class: "pk-empty" }, "No passkeys yet."));
+      return;
+    }
+    fill(
+      listEl,
+      keys.map((k) =>
+        h(
+          "div",
+          { class: "pk-row", "data-passkey-id": k.id },
+          h(
+            "div",
+            { class: "pk-info" },
+            h("div", { class: "pk-name" }, k.name || "Passkey"),
+            h("div", { class: "pk-meta" }, `Added ${when(k.created_at)}${k.last_used_at ? ` · Last used ${when(k.last_used_at)}` : ""}`),
+          ),
+          h(
+            "button",
+            {
+              class: "tool danger",
+              onclick: async () => {
+                if (!confirm(`Remove passkey “${k.name || "Passkey"}”? Any sessions signed in with it will end.`)) return;
+                try {
+                  await api(`/api/web/passkeys/${encodeURIComponent(k.id)}`, { method: "DELETE" });
+                  toast("Passkey removed.");
+                  loadKeys();
+                } catch (e) {
+                  toast(e.message, { bad: true });
+                }
+              },
+            },
+            "Remove",
+          ),
+        ),
+      ),
+    );
+  };
+
+  const loadKeys = async () => {
+    try {
+      const r = await api("/api/web/passkeys");
+      renderList(r.passkeys ?? []);
+    } catch (e) {
+      fill(listEl, h("div", { class: "pk-empty" }, e.message));
+    }
+  };
+
+  const addPasskey = async () => {
+    if (!canCreate) return;
+    addBtn.disabled = true;
+    const name = nameInput.value.trim();
+    try {
+      const opts = await api("/auth/passkey/register/options", { method: "POST", body: { name } });
+      opts.challenge = fromB64Url(opts.challenge);
+      opts.user.id = fromB64Url(opts.user.id);
+      if (Array.isArray(opts.excludeCredentials)) {
+        opts.excludeCredentials = opts.excludeCredentials.map((/** @type {any} */ c) => ({ ...c, id: fromB64Url(c.id) }));
+      }
+      const cred = /** @type {any} */ (await navigator.credentials.create({ publicKey: opts }));
+      if (!cred?.response) throw new Error("Passkey setup cancelled.");
+      await api("/auth/passkey/register/verify", {
+        method: "POST",
+        body: {
+          id: cred.id,
+          rawId: toB64Url(cred.rawId),
+          type: cred.type,
+          name,
+          response: {
+            clientDataJSON: toB64Url(cred.response.clientDataJSON),
+            attestationObject: toB64Url(cred.response.attestationObject),
+          },
+        },
+      });
+      nameInput.value = "";
+      toast("Passkey added.");
+      loadKeys();
+    } catch (e) {
+      const msg = e?.name === "NotAllowedError" ? "Passkey setup cancelled." : e?.message || "Couldn't add passkey.";
+      toast(msg, { bad: e?.name !== "NotAllowedError" });
+    } finally {
+      addBtn.disabled = false;
+    }
+  };
+
+  nameInput.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addPasskey();
+    }
+  });
+
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (/** @type {Event} */ e) => e.target === scrim && close() },
+    h(
+      "div",
+      {
+        class: "dialog passkey-dialog",
+        role: "dialog",
+        "aria-label": "Passkeys",
+        onkeydown: (/** @type {KeyboardEvent} */ e) => {
+          if (e.key === "Escape") close();
+        },
+      },
+      h("div", { class: "dialog-head" }, h("h3", null, "Passkeys"), h("button", { class: "tool", onclick: close, title: "Close (Esc)", "aria-label": "Close" }, icon("x"))),
+      listEl,
+      canCreate ? h("div", { class: "pk-add" }, nameInput, addBtn) : h("div", { class: "pk-empty" }, "This browser doesn't support passkeys."),
+    ),
+  );
+  document.body.append(scrim);
+  loadKeys();
+  if (canCreate) nameInput.focus();
+}
+
 /** Ends this browser's session (the Worker forgets it), then shows the sign-in page. */
 async function signOut() {
   if (C) {
@@ -2221,6 +2863,19 @@ async function signOut() {
       return;
     }
     closeCompose();
+  }
+  if (pushSupported()) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const endpoint = sub.endpoint;
+        await sub.unsubscribe().catch(() => {});
+        await api("/api/push/subscriptions", { method: "DELETE", body: { endpoint } }).catch(() => {});
+      }
+    } catch {
+      // Never block sign-out.
+    }
   }
   try {
     await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-cloudmail": "web" } });
@@ -2310,22 +2965,26 @@ function openCompose(init) {
   };
   C = c;
   /** @param {"to"|"cc"|"bcc"|"subject"} name @param {string} label */
-  const field = (name, label) =>
-    h(
+  const field = (name, label) => {
+    const input = h("input", {
+      id: `c-${name}`,
+      value: c[name],
+      autocomplete: "off",
+      oninput: (/** @type {any} */ e) => {
+        c[name] = e.target.value;
+        changed();
+      },
+    });
+    const row = h(
       "div",
       { class: "field" },
       h("label", { for: `c-${name}` }, label),
-      h("input", {
-        id: `c-${name}`,
-        value: c[name],
-        autocomplete: name === "subject" ? "off" : "email",
-        oninput: (/** @type {any} */ e) => {
-          c[name] = e.target.value;
-          changed();
-        },
-      }),
+      input,
       name === "to" ? h("button", { class: "link", onclick: () => ((c.showCc = !c.showCc), (ccRows.hidden = !c.showCc)) }, "Cc Bcc") : null,
     );
+    if (name !== "subject") attachContactsAutocomplete(row, input, name, c, changed);
+    return row;
+  };
   const ccRows = h("div", { hidden: !c.showCc }, field("cc", "Cc"), field("bcc", "Bcc"));
   const fromField = catchAlls.length
     ? h(
@@ -2439,6 +3098,153 @@ function openCompose(init) {
     clearTimeout(c.timer);
     c.timer = window.setTimeout(() => save(c).catch(() => {}), 1500);
   }
+}
+
+/**
+ * Finds the active comma-delimited recipient token around `caret` (respecting double quotes).
+ * @param {string} value
+ * @param {number} caret
+ */
+function activeRecipientToken(value, caret) {
+  let start = 0;
+  let inQuote = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"') inQuote = !inQuote;
+    else if (ch === "," && !inQuote) {
+      if (i < caret) start = i + 1;
+      else return { start, end: i, query: value.slice(start, i).trim() };
+    }
+  }
+  return { start, end: value.length, query: value.slice(start).trim() };
+}
+
+/**
+ * Attaches debounced `/api/contacts` autocomplete with keyboard and mouse selection to a compose recipient input.
+ * @param {HTMLElement} row
+ * @param {HTMLInputElement} input
+ * @param {"to"|"cc"|"bcc"} name
+ * @param {any} c
+ * @param {() => void} changed
+ */
+function attachContactsAutocomplete(row, input, name, c, changed) {
+  /** @type {{email: string, name: string}[]} */
+  let items = [];
+  let active = 0;
+  let timer = 0;
+  let seq = 0;
+  /** @type {HTMLElement|null} */
+  let listEl = null;
+
+  const close = () => {
+    clearTimeout(timer);
+    items = [];
+    active = 0;
+    if (listEl) {
+      listEl.remove();
+      listEl = null;
+    }
+  };
+
+  /** @param {{email: string, name: string}} contact */
+  const pick = (contact) => {
+    const val = input.value;
+    const caret = input.selectionStart ?? val.length;
+    const tok = activeRecipientToken(val, caret);
+    const before = val.slice(0, tok.start);
+    const after = val.slice(tok.end).replace(/^\s*,?\s*/, "");
+    const formatted = addr(contact);
+    const prefix = before ? `${before.replace(/\s*$/, "")} ` : "";
+    const next = after ? `${prefix}${formatted}, ${after}` : `${prefix}${formatted}, `;
+    input.value = next;
+    c[name] = next;
+    const pos = `${prefix}${formatted}, `.length;
+    input.setSelectionRange?.(pos, pos);
+    changed();
+    close();
+  };
+
+  const render = () => {
+    if (!items.length) {
+      if (listEl) {
+        listEl.remove();
+        listEl = null;
+      }
+      return;
+    }
+    if (!listEl) {
+      listEl = h("div", { class: "ac-list", role: "listbox" });
+      row.append(listEl);
+    }
+    fill(
+      listEl,
+      items.map((it, idx) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "option",
+            class: `ac-item${idx === active ? " on" : ""}`,
+            "aria-selected": String(idx === active),
+            onmousedown: (/** @type {MouseEvent} */ e) => {
+              e.preventDefault();
+              pick(it);
+            },
+          },
+          it.name ? h("span", { class: "ac-name" }, it.name) : null,
+          h("span", { class: "ac-email" }, it.email),
+        ),
+      ),
+    );
+  };
+
+  const existingEmails = (/** @type {string} */ val, /** @type {{start: number, end: number}} */ skip) => {
+    const rest = `${val.slice(0, skip.start)} ${val.slice(skip.end)}`;
+    return new Set((rest.match(/[^\s<>,;"]+@[^\s<>,;"]+/g) ?? []).map((e) => e.toLowerCase()));
+  };
+
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const val = input.value;
+    const caret = input.selectionStart ?? val.length;
+    const tok = activeRecipientToken(val, caret);
+    if (!tok.query) return close();
+    const mySeq = ++seq;
+    timer = window.setTimeout(async () => {
+      try {
+        const res = await api(`/api/contacts?q=${encodeURIComponent(tok.query)}&limit=8`);
+        if (mySeq !== seq || !input.isConnected) return;
+        const used = existingEmails(input.value, activeRecipientToken(input.value, input.selectionStart ?? input.value.length));
+        items = (res.contacts ?? []).filter((/** @type {any} */ it) => !used.has(it.email.toLowerCase()));
+        active = 0;
+        render();
+      } catch {
+        close();
+      }
+    }, 150);
+  });
+
+  input.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (!items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      active = (active + 1) % items.length;
+      render();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      active = (active - 1 + items.length) % items.length;
+      render();
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      pick(items[active]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  });
+
+  input.addEventListener("blur", () => close());
 }
 
 function renderFiles() {
@@ -2807,6 +3613,7 @@ async function refresh() {
   try {
     await Promise.all([loadCounts(), loadList()]);
     reconcileCachedThreads();
+    if (S.open && isSharedThread(S.open.thread)) loadCollab(S.open.thread.id, { force: true });
   } finally {
     refreshing = false;
   }
@@ -2886,6 +3693,7 @@ async function start() {
       if (bootDone || startEpoch !== cacheEpoch || !cachedAccount) return snap;
       S.me = cachedAccount;
       S.identities = snap.meta.identities ?? [];
+      S.sharedMailboxes = snap.meta.sharedMailboxes ?? [];
       S.counts = snap.meta.counts ?? {};
       S.labels = snap.meta.labels ?? [];
       renderSide();
@@ -2902,7 +3710,14 @@ async function start() {
   if (loc.thread) openThread(loc.thread);
   if (loc.view === "search") loadList();
   listen();
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").then(() => syncPushState()).catch(() => {});
+    navigator.serviceWorker.addEventListener?.("message", (/** @type {MessageEvent} */ ev) => {
+      if (ev.data?.type === "open-thread" && typeof ev.data.thread_id === "string" && ev.data.thread_id) {
+        openThread(ev.data.thread_id);
+      }
+    });
+  }
 
   try {
     const boot = await bootPromise;
@@ -2917,10 +3732,14 @@ async function start() {
     const epoch = cacheEpoch;
     S.me = boot.user.name;
     S.identities = boot.identities;
+    S.sharedMailboxes = boot.shared_mailboxes ?? [];
     S.counts = boot.counts;
     S.labels = boot.labels;
     renderSide();
-    idbSaveBootSnapshot(S.me, S.identities, S.counts, S.labels, epoch);
+    idbSaveBootSnapshot(S.me, S.identities, S.counts, S.labels, epoch, S.sharedMailboxes);
+    if (S.open && isSharedThread(S.open.thread) && !collabCache.has(S.open.thread.id)) {
+      loadCollab(S.open.thread.id);
+    }
     if (bootSeq === S.listSeq && loc.view !== "search") {
       if (loc.view === "screener") {
         S.screener = boot.senders ?? [];

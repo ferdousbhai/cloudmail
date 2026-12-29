@@ -114,9 +114,49 @@ await mail({
   hoursAgo: 2,
   attach: { name: "trail-map.png", type: "image/png", b64: pixel },
 });
+// Sample shared mailbox (`support@example.org` shared with teammate `sam`) + sample `.ics` calendar invite.
+const samInvite = await owner("POST", "/api/users", { name: "sam", mailboxes: ["sam@example.org"] });
+const samCode = ((await samInvite.json()) as { invite: { code: string } }).invite.code;
+const samToken = ((await (await request(env, "", "POST", "/api/connect", { code: samCode, machine: "preview" })).json()) as { token: string }).token;
+const sam = (method: string, path: string, body?: unknown) => request(env, samToken, method, path, body);
+await owner("POST", `/api/mailboxes/${encodeURIComponent("support@example.org")}/members`, { user: "sam" });
+
 await mail({ from: "Ines Duarte <ines@duarte.example>", subject: "Re: invoice 2291", text: "Paid this morning, thank you. Let me know if anything is missing.", hoursAgo: 26, to: "support@example.org" });
+const sampleIcs = [
+  "BEGIN:VCALENDAR",
+  "VERSION:2.0",
+  "PRODID:-//Preview//EN",
+  "METHOD:REQUEST",
+  "BEGIN:VEVENT",
+  "UID:preview-evt-1@chen.example",
+  "DTSTART:20260514T160000Z",
+  "DTEND:20260514T170000Z",
+  "SUMMARY:Q3 Design & Launch Review",
+  "LOCATION:Studio B · https://meet.example/launch",
+  "ORGANIZER;CN=Maya Chen:mailto:maya@chen.example",
+  `ATTENDEE;CN=Alex Rivera;PARTSTAT=NEEDS-ACTION:mailto:${me}`,
+  "ATTENDEE;CN=Sam Okafor;PARTSTAT=ACCEPTED:mailto:sam@okafor.example",
+  "END:VEVENT",
+  "END:VCALENDAR",
+].join("\r\n");
+await mail({
+  from: "Maya Chen <maya@chen.example>",
+  subject: "Invite: Q3 Design & Launch Review",
+  text: "Let's walk through the updated mocks and final launch checklist together on Thursday.",
+  hoursAgo: 1,
+  attach: { name: "invite.ics", type: "text/calendar; method=REQUEST", b64: Buffer.from(sampleIcs).toString("base64") },
+});
 await mail({ from: "Sam Okafor <sam@okafor.example>", subject: "Book club: next pick", text: "I vote for The Overstory. Thoughts?", hoursAgo: 75 });
 db.run("UPDATE threads SET unread = 0 WHERE subject IN ('Re: invoice 2291', 'invoice 2291', 'Book club: next pick')");
+
+// Seed shared-mailbox collaboration state (assignee, internal note, and teammate drafting reply) on `Re: invoice 2291`.
+const sharedOwnerTid = (db.query("SELECT id FROM threads WHERE user_id = 'owner' AND subject IN ('Re: invoice 2291', 'invoice 2291')").get() as { id: string }).id;
+await owner("POST", `/api/threads/${sharedOwnerTid}/assign`, { user: "owner" });
+await owner("POST", `/api/threads/${sharedOwnerTid}/notes`, { body: "Confirmed wire settled in Stripe — ready to send paid receipt." });
+const samSharedMsg = db.query("SELECT m.id FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.user_id != 'owner' AND t.subject IN ('Re: invoice 2291', 'invoice 2291') ORDER BY m.date DESC LIMIT 1").get() as { id: string } | null;
+if (samSharedMsg) {
+  await sam("POST", "/api/drafts", { to: ["ines@duarte.example"], subject: "Re: invoice 2291", text: "Thanks Ines, attaching the final paid receipt shortly.", reply_to_message_id: samSharedMsg.id });
+}
 // Reply Later and Set Aside.
 await mail({ from: "Ines Duarte <ines@duarte.example>", subject: "Quote for the kitchen", text: "Attached is the quote we discussed. Could you confirm by next week?", hoursAgo: 50 });
 db.run("UPDATE threads SET reply_later = 1, unread = 0 WHERE subject = 'Quote for the kitchen'");
@@ -144,7 +184,7 @@ await mail({ from: "Jordan Pike <jordan@pike-design.example>", subject: "Portfol
 await mail({ from: "Deals Daily <offers@dealsdaily.example>", subject: "48 hours only: 70% off", text: "Don't miss out!", hoursAgo: 9 });
 
 // Labels and stars.
-const threadOf = (subject: string) => (db.query("SELECT id FROM threads WHERE subject = ?").get(subject) as { id: string }).id;
+const threadOf = (subject: string) => (db.query("SELECT id FROM threads WHERE user_id = 'owner' AND subject = ?").get(subject) as { id: string }).id;
 for (const [name, color] of [["Travel", "#1d76db"], ["Home", "#0e8a16"], ["Friends", "#d93f0b"]]) await owner("POST", "/api/labels", { name, color });
 for (const [subject, labels] of [
   ["Trail map for Saturday", ["Travel", "Friends"]],

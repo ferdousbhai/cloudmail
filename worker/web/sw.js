@@ -1,8 +1,8 @@
 // Cloudmail's service worker keeps the app's own files and a bounded per-account IndexedDB cache of sanitized
 // message body pages (/api/messages/:id/body), preserving each response's exact Worker Content-Security-Policy.
-// Every other /api/*, /auth/*, /oauth/*, /.well-known/* and /mcp request goes straight to the network, and any 401
+// Every other /api/*, /auth/*, /oauth/*, /.well-known/*, /invite/* and /mcp request goes straight to the network, and any 401
 // or sign-out wipes the local cache immediately.
-const SHELL = "cloudmail-shell-v5";
+const SHELL = "cloudmail-shell-v6";
 const FILES = ["/", "/icon.svg", "/manifest.webmanifest"];
 const DB_NAME = "cloudmail-cache";
 const DB_VER = 1;
@@ -185,9 +185,9 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(handleBody(event, request, key));
     return;
   }
-  // Signing in and out, letting an app in (/oauth/), and JSON API calls are the network's alone: a page kept from
-  // before must never stand in for them, nor theirs for the app's.
-  const own = ["/api/", "/auth/", "/oauth/", "/.well-known/"].some((p) => url.pathname.startsWith(p)) || url.pathname === "/mcp";
+  // Signing in and out, invite onboarding, letting an app in (/oauth/), and JSON API calls are the network's alone:
+  // a page kept from before must never stand in for them, nor theirs for the app's.
+  const own = ["/api/", "/auth/", "/oauth/", "/.well-known/", "/invite/"].some((p) => url.pathname.startsWith(p)) || url.pathname === "/mcp";
   if (request.method !== "GET" || url.origin !== location.origin || own) return;
   // Content-hashed assets are immutable: serve from cache immediately once stored.
   if (url.pathname === "/app.js" && url.searchParams.has("v")) {
@@ -218,5 +218,56 @@ self.addEventListener("fetch", (event) => {
         return response;
       })
       .catch(() => caches.match(shell).then((hit) => hit || Response.error())),
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      const text = event.data ? event.data.text() : "";
+      if (text) data = { subject: text };
+    } catch {
+      data = {};
+    }
+  }
+  const threadId = typeof data?.thread_id === "string" ? data.thread_id : "";
+  const sender = typeof data?.sender === "string" && data.sender.trim() ? data.sender.trim() : "Cloudmail";
+  const subject = typeof data?.subject === "string" ? data.subject : "";
+  event.waitUntil(
+    self.registration.showNotification(sender, {
+      body: subject,
+      icon: "/icon.svg",
+      badge: "/icon.svg",
+      tag: threadId || undefined,
+      data: { thread_id: threadId },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const threadId = typeof event.notification?.data?.thread_id === "string" ? event.notification.data.thread_id : "";
+  const target = threadId ? `/?thread=${encodeURIComponent(threadId)}` : "/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        let u;
+        try {
+          u = new URL(client.url);
+        } catch {
+          continue;
+        }
+        if (u.origin !== location.origin) continue;
+        if (["/auth/", "/invite/", "/oauth/"].some((p) => u.pathname.startsWith(p))) continue;
+        if ("focus" in client) {
+          if (threadId && "postMessage" in client) client.postMessage({ type: "open-thread", thread_id: threadId });
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+    }),
   );
 });

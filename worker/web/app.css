@@ -69,8 +69,10 @@ a { color: var(--accent); }
 .nav .n { margin-left: auto; font-size: 12px; color: var(--muted); }
 .nav .n.badge { background: var(--accent); color: var(--accent-fg); border-radius: 99px; padding: 0 7px; font-weight: 700; }
 .side .sep { height: 1px; background: var(--line); margin: 10px 6px; }
-.side .who { margin-top: auto; padding: 10px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
-.side .who-name { min-height: 18px; }
+.side .who { margin-top: auto; padding: 10px 8px 4px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 4px; }
+.side .who-name { min-height: 18px; padding: 0 4px; }
+.side .who-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+.side .who-actions .tool { padding: 5px 8px; }
 
 .list { display: flex; flex-direction: column; border-right: 1px solid var(--line); min-width: 0; min-height: 0; }
 .list-top { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
@@ -172,7 +174,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); 
 .compose.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
 .compose-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-weight: 700; }
 .compose-head .status { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--muted); }
-.field { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 0 14px; }
+.field { position: relative; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 0 14px; }
 .field label { color: var(--muted); font-size: 12px; width: 56px; flex: none; }
 .field input, .field select { flex: 1; min-width: 0; background: none; border: 0; outline: none; padding: 9px 0; }
 .field select option { background: var(--raised); }
@@ -234,6 +236,68 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); 
 .dialog-foot .grow { flex: 1; }
 .tool.danger { color: var(--bad); }
 
+/* ---------- passkeys modal ---------- */
+.passkey-dialog { max-width: 440px; }
+.dialog-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.dialog-head h3 { margin: 0; flex: 1; }
+.pk-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.pk-row { display: flex; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
+.pk-info { flex: 1; min-width: 0; }
+.pk-name { font-weight: 700; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-meta { font-size: 12px; color: var(--muted); }
+.pk-empty { margin: 4px 0 14px; font-size: 13px; color: var(--muted); }
+.pk-add { display: flex; gap: 8px; align-items: center; }
+.pk-add input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 10px; }
+
+/* ---------- contacts autocomplete ---------- */
+.ac-list { position: absolute; left: 0; right: 0; top: 100%; margin-top: 1px; background: var(--raised); border: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); z-index: 30; max-height: 220px; overflow-y: auto; padding: 4px; }
+.ac-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 4px; padding: 6px 10px; color: var(--dim); }
+.ac-item.on, .ac-item:hover { background: var(--sel); color: var(--fg); }
+.ac-name { font-weight: 700; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-email { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- calendar invite card ---------- */
+.invite-card { border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--radius); background: var(--raised); padding: 12px 14px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 8px; }
+.invite-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.invite-head .icon { color: var(--accent); }
+.invite-title { font-weight: 700; color: var(--fg); }
+.invite-when { font-size: 13px; color: var(--dim); }
+.invite-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+.invite-meta strong { color: var(--dim); font-weight: 600; }
+.invite-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+.rsvp-btn { border: 1px solid var(--line); background: var(--bg); color: var(--dim); border-radius: var(--radius); padding: 4px 11px; font-size: 12px; font-weight: 600; }
+.rsvp-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--fg); }
+.rsvp-btn.on.yes { border-color: var(--good); color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.rsvp-btn.on.maybe { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.rsvp-btn.on.no { border-color: var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.rsvp-btn:disabled { opacity: .55; cursor: default; }
+.invite-dl { margin-left: auto; font-size: 12px; text-decoration: none; color: var(--muted); }
+.invite-dl:hover { color: var(--accent); }
+
+/* ---------- shared-mailbox collaboration ---------- */
+.collab { margin: 0 0 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); overflow: hidden; }
+.collab-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; font-size: 12px; }
+.collab-box { color: var(--muted); font-weight: 600; }
+.collab-assign { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
+.collab-assign select { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 8px; font-size: 12px; color: var(--fg); }
+.collab-claim { background: none; border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 9px; font-size: 12px; color: var(--accent); }
+.collab-claim:hover { border-color: var(--accent); }
+.collab-notes-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; background: none; border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 9px; font-size: 12px; color: var(--dim); }
+.collab-notes-btn:hover, .collab-notes-btn.on { border-color: var(--accent); color: var(--accent); }
+.collab-drafting { border-top: 1px solid var(--line); padding: 6px 12px; font-size: 12px; color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.collab-notes { border-top: 1px solid var(--line); padding: 10px 12px; background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+.collab-notes-head { font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.collab-note { border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); padding: 8px 10px; font-size: 13px; }
+.collab-note-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 12px; }
+.collab-note-head strong { color: var(--fg); }
+.collab-note-head .date { color: var(--muted); }
+.collab-note-del { margin-left: auto; background: none; border: 0; color: var(--muted); font-size: 12px; padding: 0; }
+.collab-note-del:hover { color: var(--bad); }
+.collab-note-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); }
+.collab-note-form { display: flex; gap: 8px; align-items: flex-end; }
+.collab-note-form textarea { flex: 1; min-width: 0; resize: vertical; min-height: 44px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 10px; font-size: 13px; }
+.collab-note-form button { padding: 7px 12px; font-size: 12px; }
+
 /* ---------- phones ---------- */
 @media (max-width: 1100px) {
   .app { grid-template-columns: 200px minmax(280px, 360px) 1fr; }
@@ -257,6 +321,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); 
   .fab { position: fixed; right: 18px; bottom: 22px; width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; background: var(--accent); color: var(--accent-fg); border: 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .35); z-index: 15; }
   .fab .icon { width: 22px; height: 22px; }
   .tool .label { display: none; }
+  .side .who .tool .label { display: inline; }
   .search kbd { display: none; }
 }
 @media (min-width: 821px) {

@@ -6,6 +6,7 @@
  */
 import { handleApi } from "./api";
 import { webBoot } from "./extras";
+import { handlePasskeyApi, handlePasskeyAuth, hasPasskeysForHost } from "./passkeys";
 import { allowsCloudflare, handleAuth, sessionFor, signInConfig, signInPage } from "./signin";
 import { error, isWebRequest, json, PERMISSIONS_POLICY, webSettings } from "./util";
 import { openWatcher } from "./watchers";
@@ -142,12 +143,18 @@ export async function handleWeb(req: Request, env: Env, ctx?: ExecutionContext):
   }
   const auth = await handleAuth(req, env, url, ctx);
   if (auth) return auth;
+  const passkeyAuth = await handlePasskeyAuth(req, env, url);
+  if (passkeyAuth) return passkeyAuth;
   const session = await sessionFor(req, env);
   if (!session) {
     if (path.startsWith("/api/")) return withHeaders(error("sign in first", 401));
     if (req.method !== "GET" && req.method !== "HEAD") return withHeaders(error("method not allowed", 405));
-    const [config, cfAllowed] = await Promise.all([signInConfig(env), allowsCloudflare(env, url.hostname)]);
-    return signInPage(env, { config, cfAllowed });
+    const [config, cfAllowed, hasPasskeys] = await Promise.all([
+      signInConfig(env),
+      allowsCloudflare(env, url.hostname),
+      hasPasskeysForHost(env, url.hostname),
+    ]);
+    return signInPage(env, { config, cfAllowed, hasPasskeys });
   }
   const caller = session.caller;
 
@@ -178,6 +185,8 @@ export async function handleWeb(req: Request, env: Env, ctx?: ExecutionContext):
   }
 
   if (path === "/api/web/boot" && req.method === "GET") return withHeaders(await webBoot(env, caller, url, ctx));
+  const passkeyApi = await handlePasskeyApi(req, env, caller, url);
+  if (passkeyApi) return withHeaders(passkeyApi);
   return withHeaders(await handleApi(req, env, ctx, caller));
 }
 

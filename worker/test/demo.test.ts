@@ -274,3 +274,14 @@ test("interactive demo engine handles Screener, piles, snooze, labels, search, c
   expect(sent.threads.some((t) => t.subject === "Fwd: Re: Dinner on Friday?")).toBe(true);
   expect(engine.handle("GET", "/api/screener").data).toEqual({ senders: [] });
 });
+
+test("demo handles optional contacts, collab, invite, push, and passkey routes gracefully without 404s", async () => {
+  const contacts = (await (await req("/api/contacts?q=maya")).json()) as { contacts: { email: string; name: string }[] };
+  expect(contacts.contacts.some((c) => c.email === "maya@chen.example")).toBe(true);
+  expect(await (await req("/api/threads/t_dinner/collab")).json()).toEqual({ shared: false });
+  expect(await (await req("/api/messages/m_dinner_1/invite")).json()).toEqual({ invite: null });
+  expect(await (await req("/api/push/key")).json()).toEqual({ public_key: "" });
+  expect(await (await req("/api/push/subscriptions")).json()).toEqual({ subscriptions: [] });
+  expect(await (await req("/api/web/passkeys")).json()).toEqual({ passkeys: [] });
+  expect((await post("/auth/passkey/register/options", {})).status).toBe(400);
+});

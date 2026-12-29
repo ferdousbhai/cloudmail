@@ -99,6 +99,17 @@ Encoding: JSON in/out, Unix ms timestamps, errors `{ "error": "message" }` with 
 | DELETE | `/api/mailboxes/:email/members/:user` | admin | `{ "ok": true, "mailbox" }` (`409` last member, `404` non-member) |
 | GET | `/api/settings` | `?user=<name>` (admin) | `{ "settings": { "forward_to", "send_per_hour", "send_per_day" } }` |
 | PATCH | `/api/settings` | `{ "forward_to"?, "send_per_hour"?, "send_per_day"? }`; `?user=<name>` (admin) | `{ "ok": true, "settings" }`; limits `0..=100000` or `null` (defaults 50/300), admin-only |
+| GET | `/api/contacts` | `?q=...&limit=15` (max 50) | `{ "contacts": [{ "email", "name" }] }` frecency-ranked from approved senders & recent non-blocked mail (excludes blocked senders and caller's own concrete mailboxes) |
+| GET | `/api/messages/:id/invite` | | `{ "invite": CalendarInvite \| null, "attachment_id"?, "filename"? }` parsed from `.ics` / `text/calendar` attachment |
+| POST | `/api/messages/:id/rsvp` | `{ "status": "accepted"\|"tentative"\|"declined", "from"? }` | Sends RFC 5546 `METHOD:REPLY` `.ics` to organizer under caller's send limits; `{ "ok": true, "thread_id", "message", "status" }` |
+| GET | `/api/threads/:id/collab` | | `{ "shared": false }` on personal mailboxes; on shared mailboxes (>1 active member): `{ "shared": true, "mailbox", "members", "assignee", "notes", "drafting" }` |
+| POST | `/api/threads/:id/assign` | `{ "user": "<member>" \| null }` | `{ "ok": true, "assignee", "updated_at" }`; notifies all active members (`404` on personal threads) |
+| POST | `/api/threads/:id/notes` | `{ "body" }` (<= 10 KB) | `{ "ok": true, "note": { "id", "author", "body", "created_at", "mine" } }` internal teammate note (never emailed) |
+| DELETE | `/api/threads/:id/notes/:noteId` | | `{ "ok": true }` (note author or admin only) |
+| GET | `/api/push/key` | | `{ "public_key" }` lazily-generated P-256 VAPID application server key (base64url) |
+| GET | `/api/push/subscriptions` | | `{ "subscriptions": [{ "id", "endpoint", "label", "created_at" }] }` |
+| POST | `/api/push/subscriptions` | `{ "endpoint", "keys": { "p256dh", "auth" }, "label"? }` | `{ "ok": true, "id" }` (https public endpoints only, 20 max per user; pushes `{ thread_id, sender, subject }` on Inbox mail only) |
+| DELETE | `/api/push/subscriptions` | `{ "endpoint" }` | `{ "ok": true, "deleted": bool }` (or `DELETE /api/push/subscriptions/:id`) |
 | GET | `/api/watch` | WebSocket upgrade | `101` push stream (`426` without upgrade, `404` on pre-push workers) |
 | GET | `/api/me` | | `{ "user": { "name", "role": "admin"\|"user" } }` |
 | GET | `/api/users` | admin | `{ "users": [{ "name", "role", "mailboxes", "connected", "machines", "invite_expires_at", "revoked", "created_at", "forward_to" }] }` |
@@ -160,7 +171,8 @@ Served on hosts in `WEB_HOST` (comma-separated, first is primary; or `WEB_ACCESS
 
 - `GET /auth/login?with=cloudflare|google`: stores state/nonce/verifier in signed `__Host-cloudmail-signin` cookie (10 min). Cloudflare uses `web_signin.cloudflare_client_id` (public PKCE, scope `openid user-details.read`); Google uses `web_signin.google_client_id` + secret `GOOGLE_CLIENT_SECRET` (scope `openid email`). Additional hosts whose closest matching mailbox domain belongs solely to non-admin users omit Cloudflare sign-in (`404` on `?with=cloudflare`) and reject Cloudflare sessions.
 - `GET /auth/callback`: verifies RS256 ID token against provider JWKS (cached 10 min), `iss`, `aud`/`azp`, `exp`/`iat` (60s leeway), `nonce`, then immediately revokes the access token. Cloudflare checks `sub == web_signin.admin_cloudflare_id` (`403` otherwise); Google checks `email_verified` and `web_logins` mapping. Issues 24h HMAC-signed `HttpOnly; Secure; SameSite=Lax` `__Host-cloudmail-session` cookie backed by SHA-256 hashed row in `web_sessions`.
-- `POST /auth/logout` (needs `x-cloudmail: web`) deletes the session; sessions also invalidate on user revoke, login change, or provider change.
+- `POST /auth/logout` (needs `x-cloudmail: web`) deletes the session; sessions also invalidate on user revoke, login change, passkey deletion, or provider change.
+- **Passkeys (WebAuthn Level 2, `worker/src/passkeys.ts`)**: `GET /invite/<inv_...>` on a web host opens single-use passkey onboarding (no OAuth required); `GET /auth/passkey` signs in with any registered ES256/RS256 discoverable passkey on that host; `POST /auth/passkey/{register,login}/{options,verify}` enforce `x-cloudmail: web`, same-origin checks, signed challenge cookies, and sign-count verification.
 - Unauthenticated page requests return `401` static sign-in HTML (no script); `/api/*` returns `401`. Sessions are never admin and cannot access `/api/connect`, `/api/machines`, `/api/users`, `/api/web/logins`, or `/api/web/signin` (`403`).
 - Non-GET requests require `x-cloudmail: web` and `Sec-Fetch-Site: same-origin` (when sent). `GET /api/watch` verifies same-host `Origin` and tags the socket `machine:web`.
 
@@ -179,8 +191,10 @@ Endpoints below also accept bearer tokens (except `/api/web/session` and `/api/w
 | POST | `/api/drafts/:id/schedule` | `{ "delay": 0-30 }` (s) | `{ "ok": true, "send_at" }`; schedules a durable `Watchers` Durable Object alarm (survives isolate eviction/tab close, claimed once); `409` once sending |
 | GET | `/api/drafts/:id/schedule` | | `{ "state": "scheduled"\|"sending"\|"sent"\|"failed"\|"draft", "send_at", "error" }` |
 | DELETE | `/api/drafts/:id/schedule` | | `{ "ok": true }` (undo send); `409` once sending |
-| GET | `/api/web/session` | browser only | `{ "user": { "name" }, "signed_in_with": "cloudflare"\|"google", "email" }` |
-| GET | `/api/web/boot` | `?view=...&label=...` (browser only) | Single round-trip boot: `{ "user", "identities", "counts", "labels", "view", "threads" \| "senders" \| "drafts" }`; `drafts` is a page as in `GET /api/drafts`, with its `next_cursor` |
+| GET | `/api/web/session` | browser only | `{ "user": { "name" }, "signed_in_with": "cloudflare"\|"google"\|"passkey", "email" }` |
+| GET | `/api/web/boot` | `?view=...&label=...` (browser only) | Single round-trip boot: `{ "user", "identities", "shared_mailboxes", "counts", "labels", "view", "threads" \| "senders" \| "drafts" }`; `drafts` is a page as in `GET /api/drafts`, with its `next_cursor` |
+| GET | `/api/web/passkeys` | browser only | `{ "passkeys": [{ "id", "name", "rp_id", "created_at", "last_used_at" }] }` |
+| DELETE | `/api/web/passkeys/:id` | browser only | `{ "ok": true }`; removes passkey and revokes all its active sessions |
 | GET | `/api/web/logins` | admin | `{ "logins": [{ "email", "user", "source": "google" }] }` |
 | PUT | `/api/web/logins/:email` | `{ "user" }` (admin) | `{ "ok": true, "login" }`; `400` for admin |
 | DELETE | `/api/web/logins/:email` | admin | `{ "ok": true }` (`404` if absent) |

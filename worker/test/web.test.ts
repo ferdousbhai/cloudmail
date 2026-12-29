@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
 import { handleEmail } from "../src/ingest";
 import worker from "../src/index";
-import { createSession } from "../src/signin";
+import { createSession, b64url, sha256, unb64url } from "../src/signin";
 import { NOTICE } from "../src/watchers";
 import type { FakeSocket } from "./runtime";
 import { addMailbox, d1, migrate, r2, request, watchers } from "./support";
@@ -635,4 +635,340 @@ test("web, API, attachment, raw and error responses carry security and Cache-Con
   const prev = await request(env, OWNER_TOKEN, "GET", `/api/attachments/${attId}/preview`);
   expect(prev.headers.get("referrer-policy")).toBe("no-referrer");
   expect(prev.headers.get("permissions-policy")).toContain("camera=()");
+});
+
+// ---------- Stage 2 end-to-end: Passkeys, Web Push, Contacts/.ics, Shared Collab ----------
+
+function cborHead(major: number, n: number): Uint8Array {
+  const m = major << 5;
+  if (n < 24) return Uint8Array.of(m | n);
+  if (n < 0x100) return Uint8Array.of(m | 24, n);
+  return Uint8Array.of(m | 25, n >> 8, n & 0xff);
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function encodeCborSimple(v: unknown): Uint8Array {
+  const enc = new TextEncoder();
+  if (typeof v === "number") return v >= 0 ? cborHead(0, v) : cborHead(1, -1 - v);
+  if (v instanceof Uint8Array) return concatBytes(cborHead(2, v.length), v);
+  if (typeof v === "string") {
+    const b = enc.encode(v);
+    return concatBytes(cborHead(3, b.length), b);
+  }
+  if (v instanceof Map) {
+    const entries: Uint8Array[] = [];
+    for (const [k, val] of v) entries.push(encodeCborSimple(k), encodeCborSimple(val));
+    return concatBytes(cborHead(5, v.size), ...entries);
+  }
+  const obj = v as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  return concatBytes(cborHead(5, keys.length), ...keys.flatMap((k) => [encodeCborSimple(k), encodeCborSimple(obj[k])]));
+}
+
+function p1363ToDer(sig: Uint8Array): Uint8Array {
+  const encInt = (b: Uint8Array) => {
+    let i = 0;
+    while (i < b.length - 1 && b[i] === 0) i++;
+    let t = b.subarray(i);
+    if (t[0] & 0x80) t = concatBytes(Uint8Array.of(0), t);
+    return concatBytes(Uint8Array.of(0x02, t.length), t);
+  };
+  const r = encInt(sig.subarray(0, 32));
+  const s = encInt(sig.subarray(32, 64));
+  return concatBytes(Uint8Array.of(0x30, r.length + s.length), r, s);
+}
+
+test("Passkeys flow end-to-end through worker.fetch: invite onboarding, sign-in page toggle, /api/web/passkeys CRUD, and session invalidation", async () => {
+  // Before any passkey exists on HOST, signed-out page has no Passkey button.
+  const beforePage = await web(null, "GET", "/");
+  expect(beforePage.status).toBe(401);
+  expect(await beforePage.text()).not.toContain("/auth/passkey");
+
+  // Invite Sara (without Google login): web host serves passkey onboarding HTML; API host serves CLI text.
+  const invited = (await (await request(env, OWNER_TOKEN, "POST", "/api/users", { name: "sara", mailboxes: [SARA] })).json()) as {
+    invite: { code: string };
+  };
+  const inviteCode = invited.invite.code;
+  const webInvite = await web(null, "GET", `/invite/${inviteCode}`);
+  expect(webInvite.status).toBe(200);
+  expect(webInvite.headers.get("content-type")).toContain("text/html");
+  expect(await webInvite.text()).toContain("Create Passkey");
+
+  const apiInvite = await worker.fetch(new Request(`https://cloudmail.test.workers.dev/invite/${inviteCode}`), env, ctx);
+  expect(apiInvite.status).toBe(200);
+  expect(apiInvite.headers.get("content-type")).toContain("text/plain");
+  expect(await apiInvite.text()).toContain("cloudmail connect");
+
+  // Register a real ES256 passkey using the invite code through worker.fetch.
+  const optRes = await web(null, "POST", "/auth/passkey/register/options", { invite: inviteCode, name: "Sara Laptop" });
+  expect(optRes.status).toBe(200);
+  const regCookie = optRes.headers.get("set-cookie")!.split(";")[0];
+  const regOpts = (await optRes.json()) as { challenge: string };
+
+  const credId = crypto.getRandomValues(new Uint8Array(32));
+  const kp = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const jwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey;
+  const cose = new Map<number, unknown>([
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, unb64url(jwk.x!)],
+    [-3, unb64url(jwk.y!)],
+  ]);
+  const clientData = new TextEncoder().encode(JSON.stringify({ type: "webauthn.create", challenge: regOpts.challenge, origin: `https://${HOST}` }));
+  const authData = concatBytes(await sha256(HOST), Uint8Array.of(0x45), new Uint8Array(4), new Uint8Array(16), Uint8Array.of(0, 32), credId, encodeCborSimple(cose));
+  const attObj = encodeCborSimple({ fmt: "none", attStmt: {}, authData });
+
+  const verRes = await web(
+    null,
+    "POST",
+    "/auth/passkey/register/verify",
+    {
+      id: b64url(credId),
+      rawId: b64url(credId),
+      type: "public-key",
+      name: "Sara Laptop",
+      response: { clientDataJSON: b64url(clientData), attestationObject: b64url(attObj) },
+    },
+    { cookie: regCookie },
+  );
+  expect(verRes.status).toBe(200);
+  const pkBody = (await verRes.json()) as { ok: boolean; passkey: { id: string; name: string }; redirect: string };
+  expect(pkBody.ok).toBe(true);
+  expect(pkBody.passkey.name).toBe("Sara Laptop");
+  expect(pkBody.redirect).toBe("/");
+  const passkeySession = verRes.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .find((c) => c.startsWith("__Host-cloudmail-session="))!;
+  expect(passkeySession).toBeTruthy();
+
+  // Signed-out sign-in page now offers Passkey sign-in; GET /auth/passkey serves login page.
+  const afterPage = await web(null, "GET", "/");
+  expect(afterPage.status).toBe(401);
+  expect(await afterPage.text()).toContain('href="/auth/passkey"');
+  expect((await web(null, "GET", "/auth/passkey")).status).toBe(200);
+
+  // /api/web/session reports signed_in_with: "passkey" and email: null; /api/web/passkeys is NOT blocked by CLI_ONLY.
+  const sessRes = await web(null, "GET", "/api/web/session", undefined, { cookie: passkeySession });
+  expect(sessRes.status).toBe(200);
+  expect(await sessRes.json()).toEqual({ user: { name: "sara" }, signed_in_with: "passkey", email: null });
+
+  const listRes = await web(null, "GET", "/api/web/passkeys", undefined, { cookie: passkeySession });
+  expect(listRes.status).toBe(200);
+  expect(((await listRes.json()) as { passkeys: { id: string; name: string }[] }).passkeys).toMatchObject([
+    { id: pkBody.passkey.id, name: "Sara Laptop" },
+  ]);
+
+  // Sign in again with the passkey via /auth/passkey/login/{options,verify}.
+  const loginOpt = await web(null, "POST", "/auth/passkey/login/options", {});
+  expect(loginOpt.status).toBe(200);
+  const loginChallengeCookie = loginOpt.headers.get("set-cookie")!.split(";")[0];
+  const { challenge } = (await loginOpt.json()) as { challenge: string };
+  const getClientData = new TextEncoder().encode(JSON.stringify({ type: "webauthn.get", challenge, origin: `https://${HOST}` }));
+  const getAuthData = concatBytes(await sha256(HOST), Uint8Array.of(0x05), Uint8Array.of(0, 0, 0, 1));
+  const cdHash = new Uint8Array(await crypto.subtle.digest("SHA-256", getClientData));
+  const rawSig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kp.privateKey, concatBytes(getAuthData, cdHash)));
+  const loginVer = await web(
+    null,
+    "POST",
+    "/auth/passkey/login/verify",
+    {
+      id: b64url(credId),
+      rawId: b64url(credId),
+      type: "public-key",
+      response: {
+        clientDataJSON: b64url(getClientData),
+        authenticatorData: b64url(getAuthData),
+        signature: b64url(p1363ToDer(rawSig)),
+      },
+    },
+    { cookie: loginChallengeCookie },
+  );
+  expect(loginVer.status).toBe(200);
+  const session2 = loginVer.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .find((c) => c.startsWith("__Host-cloudmail-session="))!;
+  expect(session2).toBeTruthy();
+
+  // Deleting the passkey immediately invalidates its active sessions.
+  const delRes = await web(null, "DELETE", `/api/web/passkeys/${pkBody.passkey.id}`, undefined, { cookie: session2 });
+  expect(delRes.status).toBe(200);
+  expect((await web(null, "GET", "/api/web/session", undefined, { cookie: session2 })).status).toBe(401);
+});
+
+test("Web Push routes through worker.fetch, worker.email forwards ctx, and revokeUser deletes push_subscriptions", async () => {
+  await inviteSara();
+  const keyRes = await webJson<{ public_key: string }>(SARA, "GET", "/api/push/key");
+  expect(keyRes.status).toBe(200);
+  expect(unb64url(keyRes.body.public_key)).toHaveLength(65);
+
+  const clientKeys = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
+  const p256dh = b64url(new Uint8Array((await crypto.subtle.exportKey("raw", clientKeys.publicKey)) as ArrayBuffer));
+  const auth = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const endpoint = "https://fcm.googleapis.com/fcm/send/sub-sara-1";
+
+  // CSRF check applies on web host.
+  expect((await web(SARA, "POST", "/api/push/subscriptions", { endpoint, keys: { p256dh, auth } }, { "x-cloudmail": "" })).status).toBe(403);
+  expect((await webJson(SARA, "POST", "/api/push/subscriptions", { endpoint, keys: { p256dh, auth }, label: "Browser" })).status).toBe(200);
+  const subs = await webJson<{ subscriptions: { endpoint: string }[] }>(SARA, "GET", "/api/push/subscriptions");
+  expect(subs.body.subscriptions.map((s) => s.endpoint)).toEqual([endpoint]);
+
+  // worker.email passes ctx so push delivery runs via ctx.waitUntil without blocking ingest.
+  await webJson(SARA, "POST", "/api/senders/ann%40a.example", { status: "approved" });
+  const origFetch = globalThis.fetch;
+  const pushedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    pushedUrls.push(u);
+    return new Response(null, { status: 201 });
+  }) as typeof fetch;
+  try {
+    waits.length = 0;
+    const raw = `From: Ann <ann@a.example>\r\nTo: ${SARA}\r\nSubject: Push test\r\nMessage-ID: <push-1@a.example>\r\n\r\nHello\r\n`;
+    await worker.email(
+      { from: "ann@a.example", to: SARA, raw: new Response(raw).body, forward: async () => {} } as unknown as ForwardableEmailMessage,
+      env,
+      ctx,
+    );
+    expect(waits.length).toBeGreaterThan(0);
+    await Promise.all(waits);
+    expect(pushedUrls).toEqual([endpoint]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Revoking Sara deletes her push_subscriptions immediately.
+  expect((await request(env, OWNER_TOKEN, "DELETE", "/api/users/sara")).status).toBe(200);
+  expect(db.query("SELECT COUNT(*) AS n FROM push_subscriptions").get()).toEqual({ n: 0 });
+});
+
+test("Contacts autocomplete and .ics calendar invite + RSVP work end-to-end through worker.fetch", async () => {
+  await deliver(ME, "Maya Chen <maya@chen.example>", "Hello", "hi");
+  await deliver(ME, "Spam <spam@bad.example>", "Buy now", "nope");
+  await webJson(ME, "POST", "/api/senders/maya%40chen.example", { status: "approved" });
+  await webJson(ME, "POST", "/api/senders/spam%40bad.example", { status: "blocked" });
+
+  const contacts = await webJson<{ contacts: { email: string; name: string }[] }>(ME, "GET", "/api/contacts?q=maya");
+  expect(contacts.status).toBe(200);
+  expect(contacts.body.contacts).toEqual([{ email: "maya@chen.example", name: "Maya Chen" }]);
+  const blocked = await webJson<{ contacts: { email: string }[] }>(ME, "GET", "/api/contacts?q=spam");
+  expect(blocked.body.contacts).toEqual([]);
+
+  // Inbound .ics calendar invite parsed via GET /api/messages/:id/invite and RSVP'd via POST /api/messages/:id/rsvp.
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "UID:evt-web-1@chen.example",
+    "DTSTART:20260512T150000Z",
+    "DTEND:20260512T160000Z",
+    "SUMMARY:Design Review",
+    "LOCATION:Room 4",
+    "ORGANIZER;CN=Maya Chen:mailto:maya@chen.example",
+    `ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:mailto:${ME}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const mime = [
+    "--cal",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    "See invite attached.",
+    "--cal",
+    'Content-Type: text/calendar; method=REQUEST; name="invite.ics"',
+    'Content-Disposition: attachment; filename="invite.ics"',
+    "",
+    ics,
+    "--cal--",
+  ].join("\r\n");
+  await deliver(ME, "Maya Chen <maya@chen.example>", "Invite: Design Review", mime, {
+    "MIME-Version": "1.0",
+    "Content-Type": 'multipart/mixed; boundary="cal"',
+  });
+  const [thread] = (await webJson<Threads>(ME, "GET", "/api/views/inbox")).body.threads;
+  const { messages } = (await webJson<{ messages: { id: string }[] }>(ME, "GET", `/api/threads/${thread.id}`)).body;
+  const msgId = messages[0].id;
+
+  const inv = await webJson<{ invite: { summary: string; location: string; uid: string }; filename: string; attachment_id: string }>(
+    ME,
+    "GET",
+    `/api/messages/${msgId}/invite`,
+  );
+  expect(inv.status).toBe(200);
+  expect(inv.body.invite).toMatchObject({ summary: "Design Review", location: "Room 4", uid: "evt-web-1@chen.example" });
+  expect(inv.body.filename).toBe("invite.ics");
+
+  const rsvp = await webJson<{ ok: boolean; status: string }>(ME, "POST", `/api/messages/${msgId}/rsvp`, { status: "accepted" });
+  expect(rsvp.status).toBe(200);
+  expect(rsvp.body).toMatchObject({ ok: true, status: "accepted" });
+  expect(sent).toHaveLength(1);
+  expect(sent[0].subject).toBe("Accepted: Design Review");
+});
+
+test("Shared-mailbox collaboration routes through worker.fetch, notifies on reply drafts, and clears assignee on user purge", async () => {
+  await inviteSara();
+  const SUPPORT = "support@example.org";
+  expect((await request(env, OWNER_TOKEN, "PUT", `/api/mailboxes/${encodeURIComponent(SUPPORT)}`, { name: "Support", screen: false })).status).toBe(200);
+  expect((await request(env, OWNER_TOKEN, "POST", `/api/mailboxes/${encodeURIComponent(SUPPORT)}/members`, { user: "sara" })).status).toBe(200);
+
+  // /api/web/boot exposes shared_mailboxes for shared members (empty for personal-only).
+  const ownerBoot = await webJson<{ shared_mailboxes: string[] }>(ME, "GET", "/api/web/boot?view=inbox");
+  expect(ownerBoot.body.shared_mailboxes).toEqual([SUPPORT]);
+  const saraBoot = await webJson<{ shared_mailboxes: string[] }>(SARA, "GET", "/api/web/boot?view=inbox");
+  expect(saraBoot.body.shared_mailboxes).toEqual([SUPPORT]);
+
+  await deliver(SUPPORT, "Customer <cust@c.example>", "Need help", "Order #99");
+  await deliver(ME, "Friend <friend@f.example>", "Personal", "hi");
+  await webJson(ME, "POST", "/api/senders/friend%40f.example", { status: "approved" });
+
+  const ownerInbox = (await webJson<Threads>(ME, "GET", "/api/views/inbox")).body.threads;
+  const ownerShared = ownerInbox.find((t) => t.subject === "Need help")!;
+  const ownerPersonal = ownerInbox.find((t) => t.subject === "Personal")!;
+  const [saraShared] = (await webJson<Threads>(SARA, "GET", "/api/views/inbox")).body.threads;
+
+  // Personal thread returns { shared: false }.
+  expect((await webJson(ME, "GET", `/api/threads/${ownerPersonal.id}/collab`)).body).toEqual({ shared: false });
+
+  // Assign + internal note sync across owner and sara's separate thread IDs.
+  expect((await webJson(ME, "POST", `/api/threads/${ownerShared.id}/assign`, { user: "sara" })).status).toBe(200);
+  const noteRes = await webJson<{ note: { id: string; body: string } }>(ME, "POST", `/api/threads/${ownerShared.id}/notes`, {
+    body: "Refund approved internally",
+  });
+  expect(noteRes.status).toBe(200);
+
+  // Sara starting a reply draft notifies owner's WS and appears in drafting collision guard.
+  const ownerWs = (await web(ME, "GET", "/api/watch", undefined, { upgrade: "websocket", origin: `https://${HOST}` })) as Response & {
+    webSocket: FakeSocket;
+  };
+  const { messages: saraMsgs } = (await webJson<{ messages: { id: string }[] }>(SARA, "GET", `/api/threads/${saraShared.id}`)).body;
+  expect((await webJson(SARA, "POST", "/api/drafts", { to: ["cust@c.example"], subject: "Re: Need help", text: "On it", reply_to_message_id: saraMsgs[0].id })).status).toBe(200);
+  await Promise.all(waits);
+  expect(ownerWs.webSocket.received).toContain(NOTICE);
+
+  const ownerCollab = await webJson<{
+    shared: boolean;
+    assignee: string | null;
+    notes: { id: string; body: string; mine: boolean }[];
+    drafting: { user: string }[];
+  }>(ME, "GET", `/api/threads/${ownerShared.id}/collab`);
+  expect(ownerCollab.body.shared).toBe(true);
+  expect(ownerCollab.body.assignee).toBe("sara");
+  expect(ownerCollab.body.notes).toMatchObject([{ id: noteRes.body.note.id, body: "Refund approved internally", mine: true }]);
+  expect(ownerCollab.body.drafting.map((d) => d.user)).toEqual(["sara"]);
+
+  // Purging Sara clears shared_thread_state.assignee_user_id.
+  expect((await request(env, OWNER_TOKEN, "DELETE", "/api/users/sara?purge=1")).status).toBe(200);
+  expect(db.query("SELECT assignee_user_id FROM shared_thread_state").all()).toEqual([{ assignee_user_id: null }]);
 });

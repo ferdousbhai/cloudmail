@@ -923,9 +923,10 @@ test("sw.js caches sanitized /api/messages/:id/body with exact CSP, separates im
     return res;
   };
 
-  // Non-body /api/* and /auth/* requests pass straight through untouched.
+  // Non-body /api/*, /auth/*, and /invite/* requests pass straight through untouched.
   expect(await dispatchFetch("https://mail.example.com/api/threads")).toBeNull();
   expect(await dispatchFetch("https://mail.example.com/auth/logout", "POST")).toBeNull();
+  expect(await dispatchFetch("https://mail.example.com/invite/inv_0123456789abcdef")).toBeNull();
 
   // First load of m1 body hits network and caches HTML + exact Worker CSP in IndexedDB.
   const first = (await dispatchFetch("https://mail.example.com/api/messages/m1/body"))!;
@@ -1154,4 +1155,242 @@ test("opening a thread renders waiting drafts inline like Gmail, and Edit/Discar
   expect(reopened.querySelector(".draft-card")).toBeNull();
   expect(tab.api.S.threads[0].has_draft).toBe(false);
   expect(fetches).toContain("DELETE /api/drafts/d_reply");
+});
+
+test("sw.js handles push notifications and notificationclick (focus existing app window or open /?thread=)", async () => {
+  const listeners: Record<string, ((e: any) => void)[]> = {};
+  const notifications: { title: string; opts: any }[] = [];
+  const opened: string[] = [];
+  const posted: any[] = [];
+  let focused = 0;
+  let windowClients: any[] = [];
+
+  const sandbox: any = {
+    self: null,
+    location: { origin: "https://mail.example.com" },
+    registration: {
+      showNotification: async (title: string, opts: any) => {
+        notifications.push({ title, opts });
+      },
+    },
+    clients: {
+      matchAll: async () => windowClients,
+      openWindow: async (url: string) => {
+        opened.push(url);
+      },
+    },
+    addEventListener: (type: string, fn: (e: any) => void) => (listeners[type] ??= []).push(fn),
+    URL,
+    Promise,
+    Date,
+    Math,
+    RegExp,
+    Error,
+  };
+  sandbox.self = sandbox;
+  vm.runInContext(SW_JS, vm.createContext(sandbox));
+
+  // Push event shows notification with sender, subject, tag, and thread_id.
+  const waits: Promise<unknown>[] = [];
+  for (const fn of listeners.push ?? []) {
+    fn({
+      data: { json: () => ({ thread_id: "t_99", sender: "Maya Chen", subject: "Lunch?" }) },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    });
+  }
+  await Promise.all(waits);
+  expect(notifications).toEqual([
+    {
+      title: "Maya Chen",
+      opts: { body: "Lunch?", icon: "/icon.svg", badge: "/icon.svg", tag: "t_99", data: { thread_id: "t_99" } },
+    },
+  ]);
+
+  // Empty sender falls back to "Cloudmail".
+  notifications.length = 0;
+  waits.length = 0;
+  for (const fn of listeners.push ?? []) {
+    fn({
+      data: { json: () => ({ thread_id: "t_100", sender: "", subject: "Hello" }) },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    });
+  }
+  await Promise.all(waits);
+  expect(notifications[0].title).toBe("Cloudmail");
+
+  // notificationclick with no app window (only an /invite/ window) opens /?thread=t_99.
+  let closed = 0;
+  windowClients = [{ url: "https://mail.example.com/invite/inv_abc", focus: async () => void focused++ }];
+  waits.length = 0;
+  for (const fn of listeners.notificationclick ?? []) {
+    fn({
+      notification: { data: { thread_id: "t_99" }, close: () => void closed++ },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    });
+  }
+  await Promise.all(waits);
+  expect(closed).toBe(1);
+  expect(opened).toEqual(["/?thread=t_99"]);
+  expect(focused).toBe(0);
+
+  // notificationclick with an open Cloudmail window focuses it and posts open-thread message.
+  windowClients = [
+    {
+      url: "https://mail.example.com/",
+      postMessage: (msg: any) => posted.push(msg),
+      focus: async () => void focused++,
+    },
+  ];
+  waits.length = 0;
+  for (const fn of listeners.notificationclick ?? []) {
+    fn({
+      notification: { data: { thread_id: "t_99" }, close: () => void closed++ },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    });
+  }
+  await Promise.all(waits);
+  expect(focused).toBe(1);
+  expect(posted).toEqual([{ type: "open-thread", thread_id: "t_99" }]);
+});
+
+test("PWA opens /?thread= deep link, renders .ics invite card with RSVP, and shows collab bar only on shared mailbox threads", async () => {
+  const idb = new FakeIndexedDB();
+  const sharedRow = {
+    id: "t_shared",
+    subject: "Design Review",
+    folder: "inbox",
+    snippet: "See invite",
+    from: { name: "Maya", email: "maya@chen.example" },
+    to_address: "support@example.org",
+    message_count: 1,
+    unread: false,
+    has_attachments: true,
+    last_at: 2000,
+    starred: false,
+    labels: [],
+  };
+  const personalRow = { ...sharedRow, id: "t_personal", subject: "Personal", to_address: "me@example.org", has_attachments: false };
+  const fetches: string[] = [];
+  const rsvpCalls: string[] = [];
+
+  const tab = bootAppTab({
+    idb,
+    location: "https://mail.example.com/?thread=t_shared",
+    fetch: async (url, init = {}) => {
+      const method = init.method ?? "GET";
+      fetches.push(`${method} ${url}`);
+      const respond = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", type: "basic", json: async () => data });
+      if (url.startsWith("/api/web/boot")) {
+        return respond({
+          user: { name: "owner" },
+          identities: [
+            { name: "Me", email: "me@example.org" },
+            { name: "Support", email: "support@example.org" },
+          ],
+          shared_mailboxes: ["support@example.org"],
+          counts: { inbox_unread: 0 },
+          labels: [],
+          view: "inbox",
+          threads: [sharedRow, personalRow],
+        });
+      }
+      if (url === "/api/threads/t_shared?state=1") {
+        return respond({
+          thread: sharedRow,
+          state: { reply_later: false, set_aside: false, snoozed_until: null },
+          messages: [
+            {
+              id: "m_cal",
+              from: { name: "Maya", email: "maya@chen.example" },
+              to: [{ name: "Support", email: "support@example.org" }],
+              cc: [],
+              date: 2000,
+              text: "See invite",
+              html: null,
+              attachments: [{ id: "att_ics", filename: "invite.ics", mime_type: "text/calendar", size: 320, inline: false }],
+            },
+          ],
+          drafts: [],
+        });
+      }
+      if (url === "/api/threads/t_personal?state=1") {
+        return respond({
+          thread: personalRow,
+          state: { reply_later: false, set_aside: false, snoozed_until: null },
+          messages: [
+            {
+              id: "m_p",
+              from: { name: "Maya", email: "maya@chen.example" },
+              to: [{ name: "Me", email: "me@example.org" }],
+              cc: [],
+              date: 2000,
+              text: "Hey",
+              html: null,
+              attachments: [],
+            },
+          ],
+          drafts: [],
+        });
+      }
+      if (url === "/api/messages/m_cal/invite") {
+        return respond({
+          invite: {
+            uid: "evt-1",
+            method: "REQUEST",
+            summary: "Design Review",
+            start: "2026-05-12T15:00:00Z",
+            end: "2026-05-12T16:00:00Z",
+            tzid: null,
+            all_day: false,
+            location: "Room 4",
+            organizer: { name: "Maya", email: "maya@chen.example" },
+            attendees: [{ name: "Support", email: "support@example.org", partstat: "NEEDS-ACTION", role: "REQ-PARTICIPANT" }],
+            status: "CONFIRMED",
+          },
+          attachment_id: "att_ics",
+          filename: "invite.ics",
+        });
+      }
+      if (url === "/api/messages/m_cal/rsvp" && method === "POST") {
+        rsvpCalls.push(String(init.body));
+        return respond({ ok: true, status: "accepted" });
+      }
+      if (url === "/api/threads/t_shared/collab") {
+        return respond({
+          shared: true,
+          mailbox: "support@example.org",
+          members: ["owner", "sam"],
+          assignee: null,
+          notes: [{ id: "n_1", author: "sam", body: "Check invoice first", created_at: 1900, mine: false }],
+          drafting: [{ user: "sam", updated_at: 2000 }],
+        });
+      }
+      return respond({ ok: true });
+    },
+  });
+  await flush();
+  await flush();
+
+  // Deep-link ?thread=t_shared opened automatically with collab bar, drafting warning, and .ics invite card.
+  expect(tab.api.S.open?.thread.id).toBe("t_shared");
+  const sharedPane = tab.api.els.read.querySelector('.thread-pane[data-thread-id="t_shared"]');
+  expect(sharedPane.querySelector(".collab-drafting")?.textContent).toBe("sam is drafting a reply");
+  expect(sharedPane.querySelector(".collab-notes-btn")?.textContent).toContain("Notes (1)");
+  const inviteCard = sharedPane.querySelector(".invite-card");
+  expect(inviteCard).toBeTruthy();
+  expect(inviteCard.querySelector(".invite-title")?.textContent).toBe("Design Review");
+
+  // Clicking Accept triggers POST /api/messages/m_cal/rsvp.
+  const acceptBtn = inviteCard.querySelector(".rsvp-btn");
+  acceptBtn.listeners.click[0]({});
+  await flush();
+  expect(rsvpCalls).toEqual([JSON.stringify({ status: "accepted" })]);
+
+  // Switching to personal thread makes ZERO /collab or /invite fetches and renders no collab bar!
+  fetches.length = 0;
+  await tab.api.openThread("t_personal");
+  await flush();
+  expect(fetches).toEqual(["GET /api/threads/t_personal?state=1"]);
+  const personalPane = tab.api.els.read.querySelector('.thread-pane[data-thread-id="t_personal"]');
+  expect(personalPane.querySelector(".collab")).toBeNull();
 });

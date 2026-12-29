@@ -1,3 +1,6 @@
+import { handleCalendarApi } from "./calendar";
+import { handleCollabApi } from "./collab";
+import { handleContactsApi } from "./contacts";
 import { buildDrafts, type DraftRow, drafts, type FileRow, threadDraftsStmts } from "./drafts";
 import { extras } from "./extras";
 import { LABELLED, labels, listLabelsStmt, threadLabelsStmt, withLabels, type Label } from "./labels";
@@ -52,6 +55,7 @@ import {
   textToHtml,
 } from "./util";
 import { disconnectWatchers, openWatcher, scheduleNotifyWatchers } from "./watchers";
+import { handlePushApi } from "./webpush";
 
 export interface ThreadRow {
   id: string;
@@ -914,6 +918,10 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
   const more =
     (await extras(env, u, req, url, ctx)) ??
     (await labels(env, u, req, url, ctx)) ??
+    (await handlePushApi(req, env, u, url)) ??
+    (await handleContactsApi(req, env, u, url)) ??
+    (await handleCalendarApi(req, env, u, url, ctx)) ??
+    (await handleCollabApi(req, env, u, url, ctx)) ??
     (path === "/api/mcp/clients" || path.startsWith("/api/mcp/clients/") ? await (await import("./oauth")).connections(env, u, req, url) : null);
   if (more) return more;
 

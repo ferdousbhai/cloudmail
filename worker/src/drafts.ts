@@ -11,6 +11,7 @@ import {
   senderIdentity,
   tooLarge,
 } from "./api";
+import { resolveSharedThread } from "./collab";
 import { forwardContent, type Forwarded, timeZone } from "./forward";
 import type { Caller } from "./users";
 import { type Address, byteLength, error, json, makeSnippet, newId, parseAddressList, textToHtml } from "./util";
@@ -336,6 +337,16 @@ export async function sendTaken(env: Env, u: Caller, id: string, ctx?: Execution
   }
 }
 
+async function notifyDraftWatchers(env: Env, userId: string, threadId: string | null, ctx?: ExecutionContext): Promise<void> {
+  if (!threadId) {
+    await scheduleNotifyWatchers(env, userId, ctx);
+    return;
+  }
+  const resolved = await resolveSharedThread(env, userId, threadId).catch(() => null);
+  const targets = resolved?.shared ? resolved.members.map((m) => m.id) : [userId];
+  await Promise.all(targets.map((id) => scheduleNotifyWatchers(env, id, ctx)));
+}
+
 /**
  * `/api/drafts…`: messages written and not yet sent. A worker from before drafts answers these paths with a plain
  * 404 "not found", which the client reads as "update your worker": nothing here may say that. A draft that is not
@@ -443,7 +454,7 @@ export async function drafts(env: Env, u: Caller, req: Request, path: string, ur
       thread_id: threadId,
       updated_at: now,
     };
-    await scheduleNotifyWatchers(env, u.id, ctx);
+    await notifyDraftWatchers(env, u.id, threadId, ctx);
     // Saying what was forwarded is how a client tells this worker from one that ignored the request.
     const extra = forwarded ? { forwarded: { messages: forwarded.messages, attachments: forwarded.files.length } } : {};
     return json({ ok: true, draft: view(made, storedFiles), ...extra });
@@ -477,7 +488,7 @@ export async function drafts(env: Env, u: Caller, req: Request, path: string, ur
     ]);
     if (!gone.meta.changes) return busy(env, u.id, id);
     if (draft.files.length) await env.BUCKET.delete(draft.files.map((x) => x.r2_key)).catch(() => {});
-    await scheduleNotifyWatchers(env, u.id, ctx);
+    await notifyDraftWatchers(env, u.id, draft.row.thread_id, ctx);
     return json({ ok: true });
   }
   if (method !== "PATCH") return notAllowed();

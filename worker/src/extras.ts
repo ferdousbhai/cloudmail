@@ -131,7 +131,10 @@ export async function webBoot(env: Env, u: Caller, url: URL, ctx?: ExecutionCont
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `SELECT m.email, m.name FROM mailbox_members mm JOIN mailboxes m ON m.email = mm.email
+      `SELECT m.email, m.name,
+         (SELECT COUNT(*) FROM mailbox_members mm2 JOIN users u ON u.id = mm2.user_id
+          WHERE mm2.email = m.email AND u.revoked_at IS NULL) > 1 AS is_shared
+       FROM mailbox_members mm JOIN mailboxes m ON m.email = mm.email
        WHERE mm.user_id = ? ORDER BY mm.position, mm.created_at, mm.rowid`,
     ).bind(u.id),
     viewCountsStmt(env, u.id, now),
@@ -178,13 +181,16 @@ export async function webBoot(env: Env, u: Caller, url: URL, ctx?: ExecutionCont
   }
 
   const res = await env.DB.batch(stmts);
-  const identities = res[0].results as { name: string; email: string }[];
+  const idRows = res[0].results as { name: string; email: string; is_shared?: number }[];
+  const identities = idRows.map(({ name, email }) => ({ name, email }));
+  const shared_mailboxes = idRows.filter((r) => r.is_shared).map((r) => r.email);
   const counts = unpackCounts(env, u, res[1].results[0] as Record<string, number | null> | undefined, ctx);
   const userLabels = res[2].results as (Label & { threads: number; unread: number })[];
 
   const out: Record<string, unknown> = {
     user: { name: u.name },
     identities,
+    shared_mailboxes,
     counts,
     labels: userLabels,
     view,
