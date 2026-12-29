@@ -10,5 +10,5 @@
 - `watch` uses WebSocket push; pre-push workers poll every `--interval`s (default 30s, noted on stderr) until `cloudmail setup` updates them.
 - `raw` works on received messages only.
 - Shared mailbox membership is forward-only; shared mailboxes cannot be reassigned with `mailbox add --user`.
-- Web client signs in only admin (Cloudflare OAuth) and `web allow` Google accounts; OAuth clients are created manually. Web piles (Reply Later, Set Aside, snooze) have no CLI commands yet (threads appear in `inbox`).
+- Web client signs in admin (Cloudflare OAuth or Passkey) and invited users (Passkey via invite link, or optional `web allow` Google accounts; OAuth clients are created manually). Non-admin user web hosts omit Cloudflare sign-in. Web piles (Reply Later, Set Aside, snooze) have no CLI commands yet (threads appear in `inbox`).
 - Other Linux install: clone `github.com/ferdousbhai/cloudmail` and run `./install.sh` (needs Rust; Node.js only for `setup`). Non-TTY installs skip interactive `cloudmail init`; run `cloudmail init --json` after.

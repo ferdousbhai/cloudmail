@@ -1,6 +1,6 @@
 # Maintainer: Ferdous Bhai <23114244+ferdousbhai@users.noreply.github.com>
 pkgname=cloudmail
-pkgver=0.18.0
+pkgver=0.19.0
 pkgrel=1
 pkgdesc="Custom-domain email on Cloudflare with Screener (CLI + GTK app)"
 arch=('x86_64' 'aarch64')
@@ -17,7 +17,7 @@ optdepends=(
   'libnotify: new-mail notifications in the desktop app'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('c3e87116d871fb959a207541193567c673a0395ea3358ecae66c90f820de30b5')  # v0.18.0; bin/release-on-tag and bin/build-package replace this for new tags
+sha256sums=('SKIP')  # bin/release-on-tag pins it in the omarchy-pkgs copy, bin/build-package in CI
 
 _srcdir() { echo "$srcdir/cloudmail-$pkgver"; }
 

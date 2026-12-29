@@ -50,7 +50,13 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 
 ### macOS (Apple Silicon, no `sudo`)
 
-Verify `cloudmail-macos-arm64.tar.gz` against `SHA256SUMS` (or `brew install --cask ./cloudmail.rb` from the release; CLI + `Cloudmail.app` + macOS Keychain):
+Installs `Cloudmail.app`, `cloudmail`/`cmail` CLI, and macOS Keychain support:
+
+```sh
+brew install --cask ferdousbhai/tap/cloudmail
+```
+
+Or verify `cloudmail-macos-arm64.tar.gz` against `SHA256SUMS` without Homebrew:
 
 ```sh
 release=https://github.com/ferdousbhai/cloudmail/releases/latest/download

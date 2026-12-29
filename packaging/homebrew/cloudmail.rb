@@ -4,7 +4,7 @@
 # to stamp `version` and `sha256` from `SHA256SUMS`, attaches `cloudmail.rb` to the
 # release, and syncs `Casks/cloudmail.rb` to `ferdousbhai/homebrew-tap`.
 cask "cloudmail" do
-  version "0.18.0"
+  version "0.19.0"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
 
   url "https://github.com/ferdousbhai/cloudmail/releases/download/v#{version}/cloudmail-macos-arm64.tar.gz"

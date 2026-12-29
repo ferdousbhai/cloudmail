@@ -24,7 +24,7 @@ Deploy your own Cloudmail Worker with no command line: Cloudflare clones `worker
 4. Click **Sign in with Cloudflare** and approve. If the domain already receives mail elsewhere, the page asks before replacing its MX records.
 5. Setup enables Email Routing and routes your address, enables Email Sending, mounts the web client at `https://mail.<your-domain>/` (recording your Cloudflare user ID), and prints your admin `API_TOKEN` once. Save that key in a password manager.
 
-Sign in at `https://mail.<your-domain>/` with Cloudflare. To add Google sign-in for invited users, use the CLI (`cloudmail web google`, `cloudmail web allow`; see [README](../README.md#web-client)).
+Sign in at `https://mail.<your-domain>/` with Cloudflare. Invited users can open their invite link at `https://mail.<your-domain>/invite/inv_…` to create a Passkey with no Google account needed, or you can add optional Google sign-in via the CLI (`cloudmail web google`, `cloudmail web allow`; see [README](../README.md#web-client)).
 
 If a step requires action (inactive zone, conflicting routing rule), setup stops with instructions; reload to resume. Once `API_TOKEN` is set, `/setup` disappears permanently.
 
