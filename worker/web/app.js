@@ -96,6 +96,7 @@ const PATHS = {
   bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0",
   calendar: "M3 4h18v18H3z M16 2v4 M8 2v4 M3 10h18",
   note: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  upload: "M12 15V3 M7 8l5-5 5 5 M5 21h14",
 };
 /** @type {Partial<Record<keyof typeof PATHS, SVGSVGElement>>} */
 const ICON_CACHE = {};
@@ -418,6 +419,7 @@ function renderSide() {
         "div",
         { class: "who-actions" },
         h("button", { class: "tool", onclick: passkeysDialog, title: "Manage passkeys" }, icon("key"), h("span", { class: "label" }, "Passkeys")),
+        h("button", { class: "tool", onclick: importDialog, title: "Import .mbox or .eml mail" }, icon("upload"), h("span", { class: "label" }, "Import")),
         pushSupported()
           ? h(
               "button",
@@ -2564,7 +2566,12 @@ function labelDialog(label) {
 
 // ---------- menus, dialogs, toasts ----------
 
+/** @type {(() => void)|null} */
+let activeImportAbort = null;
+
 function closeMenus() {
+  activeImportAbort?.();
+  activeImportAbort = null;
   for (const m of document.querySelectorAll(".menu, .scrim")) m.remove();
 }
 
@@ -2877,6 +2884,513 @@ function passkeysDialog() {
   document.body.append(scrim);
   loadKeys();
   if (canCreate) nameInput.focus();
+}
+
+// ---------- streaming .mbox / .eml import ----------
+
+const IMPORT_CHUNK_BYTES = 4 * 1024 * 1024;
+const IMPORT_MAX_MSG_BYTES = 25 * 1024 * 1024;
+const IMPORT_CONCURRENCY = 3;
+
+/** Checks whether raw line bytes are an RFC 4155 `From <addr|-> <date>` mbox separator. @param {Uint8Array} line */
+function isMboxFromSeparator(line) {
+  let len = line.length;
+  if (len > 0 && line[len - 1] === 0x0a) len--;
+  if (len > 0 && line[len - 1] === 0x0d) len--;
+  if (len < 16 || len > 512) return false;
+  if (line[0] !== 0x46 || line[1] !== 0x72 || line[2] !== 0x6f || line[3] !== 0x6d || line[4] !== 0x20) return false;
+  let text = "";
+  for (let i = 5; i < len; i++) text += String.fromCharCode(line[i]);
+  const sp = text.search(/[ \t]/);
+  if (sp < 0) return false;
+  const dateStr = (sp === 0 ? text : text.slice(sp + 1)).trimStart();
+  if (!dateStr) return false;
+  const parts = dateStr.split(/[ \t]+/, 8);
+  if (/^(?:19|2\d)\d\d-\d\d-\d\d/.test(parts[0])) return true;
+  if (parts.length < 5) return false;
+  const wd = parts[0].replace(/,$/, "");
+  if (!/^(?:mon|tue|wed|thu|fri|sat|sun)$/i.test(wd)) return false;
+  const isMon = (/** @type {string} */ s) => /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/i.test(s);
+  const isDay = (/** @type {string} */ s) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(s);
+  const isYear = (/** @type {string} */ s) => /^(?:19|2\d)\d\d$/.test(s);
+  const isHms = (/** @type {string} */ s) => /^(?:[01]?\d|2[0-3]):[0-5]\d(?::(?:[0-5]\d|60))?$/.test(s);
+  if (isMon(parts[1]) && isDay(parts[2]) && isHms(parts[3]) && parts.slice(4).some(isYear)) return true;
+  return isDay(parts[1]) && isMon(parts[2]) && isYear(parts[3]) && isHms(parts[4]);
+}
+
+/** mboxrd unescaping: strips one leading `>` from lines matching `^>+From `. @param {Uint8Array} line */
+function unescapeMboxrdLine(line) {
+  let gt = 0;
+  while (gt < line.length && line[gt] === 0x3e) gt++;
+  if (
+    gt > 0 &&
+    line.length >= gt + 5 &&
+    line[gt] === 0x46 &&
+    line[gt + 1] === 0x72 &&
+    line[gt + 2] === 0x6f &&
+    line[gt + 3] === 0x6d &&
+    line[gt + 4] === 0x20
+  ) {
+    return line.subarray(1);
+  }
+  return line;
+}
+
+/** @param {Uint8Array[]} parts @param {number} total */
+function concatUint8(parts, total) {
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Streams RFC 4155 / mboxrd messages (or a single `.eml` file) from a `File`/`Blob` in bounded slices,
+ * applying mboxrd `^>+From ` unescaping and enforcing `maxBytes` per message without loading the file into RAM.
+ * @param {Blob & {name?: string}} file
+ * @param {(item: {index: number, bytes?: Uint8Array, tooLarge?: boolean, size?: number}) => Promise<void>} onItem
+ * @param {{chunkBytes?: number, maxBytes?: number, signal?: AbortSignal}} [opts]
+ */
+async function streamMboxMessages(file, onItem, opts = {}) {
+  const chunkBytes = opts.chunkBytes ?? IMPORT_CHUNK_BYTES;
+  const maxBytes = opts.maxBytes ?? IMPORT_MAX_MSG_BYTES;
+  const signal = opts.signal;
+  const forceEml = /\.eml$/i.test(file.name ?? "");
+
+  if (forceEml) {
+    if (signal?.aborted) return;
+    if (file.size === 0) return;
+    if (file.size > maxBytes) {
+      await onItem({ index: 1, tooLarge: true, size: file.size });
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await onItem({ index: 1, bytes });
+    return;
+  }
+
+  let startedFile = false;
+  let inMessage = false;
+  let isMboxMode = false;
+  let atBoundary = true;
+  /** @type {Uint8Array|null} */
+  let pendingBlank = null;
+  /** @type {Uint8Array[]} */
+  let parts = [];
+  let msgBytes = 0;
+  let oversized = false;
+  let index = 1;
+
+  /** @param {Uint8Array} b */
+  const pushBytes = (b) => {
+    msgBytes += b.byteLength;
+    if (oversized) return;
+    if (msgBytes > maxBytes) {
+      oversized = true;
+      parts = [];
+      return;
+    }
+    parts.push(b);
+  };
+
+  const flushMessage = async () => {
+    if (!inMessage) return;
+    const curIndex = index++;
+    const wasOversized = oversized;
+    const curSize = msgBytes;
+    const curParts = parts;
+    parts = [];
+    msgBytes = 0;
+    oversized = false;
+    pendingBlank = null;
+    if (wasOversized) {
+      await onItem({ index: curIndex, tooLarge: true, size: curSize });
+    } else if (curSize > 0) {
+      await onItem({ index: curIndex, bytes: concatUint8(curParts, curSize) });
+    }
+  };
+
+  /** @param {Uint8Array} rawLine */
+  const handleLine = async (rawLine) => {
+    let line = rawLine;
+    if (!startedFile) {
+      startedFile = true;
+      if (line.length >= 3 && line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) {
+        line = line.slice(3);
+      }
+    }
+    const isBlank = (line.length === 1 && line[0] === 0x0a) || (line.length === 2 && line[0] === 0x0d && line[1] === 0x0a);
+    if (atBoundary && (!inMessage || isMboxMode) && isMboxFromSeparator(line)) {
+      if (inMessage) await flushMessage();
+      inMessage = true;
+      isMboxMode = true;
+      atBoundary = false;
+      pendingBlank = null;
+      return;
+    }
+    if (!inMessage) {
+      if (isBlank || line.length === 0) return;
+      // First non-blank line is not an mbox `From ` separator: treat as a single raw `.eml`.
+      inMessage = true;
+      isMboxMode = false;
+      atBoundary = false;
+      pushBytes(line);
+      return;
+    }
+    if (isBlank) {
+      if (pendingBlank) pushBytes(pendingBlank);
+      pendingBlank = line;
+      atBoundary = true;
+      return;
+    }
+    if (pendingBlank) {
+      pushBytes(pendingBlank);
+      pendingBlank = null;
+    }
+    atBoundary = false;
+    pushBytes(isMboxMode ? unescapeMboxrdLine(line) : line);
+  };
+
+  /** @type {Uint8Array} */
+  let carry = new Uint8Array(0);
+  let carryOversized = false;
+
+  for (let offset = 0; offset < file.size; offset += chunkBytes) {
+    if (signal?.aborted) return;
+    const end = Math.min(file.size, offset + chunkBytes);
+    const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+    let start = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      if (chunk[i] !== 0x0a) continue;
+      const seg = chunk.slice(start, i + 1);
+      start = i + 1;
+      if (carryOversized) {
+        msgBytes += seg.byteLength;
+        oversized = true;
+        parts = [];
+        carryOversized = false;
+        carry = new Uint8Array(0);
+        atBoundary = false;
+      } else if (carry.length > 0) {
+        const line = concatUint8([carry, seg], carry.length + seg.length);
+        carry = new Uint8Array(0);
+        await handleLine(line);
+      } else {
+        await handleLine(seg);
+      }
+      if (signal?.aborted) return;
+    }
+    if (start < chunk.length) {
+      const tail = chunk.slice(start);
+      if (carryOversized) {
+        msgBytes += tail.byteLength;
+      } else if (carry.length + tail.length > maxBytes) {
+        oversized = true;
+        parts = [];
+        msgBytes += carry.length + tail.length;
+        carry = new Uint8Array(0);
+        carryOversized = true;
+        inMessage = true;
+        atBoundary = false;
+      } else if (carry.length > 0) {
+        carry = concatUint8([carry, tail], carry.length + tail.length);
+      } else {
+        carry = tail;
+      }
+    }
+  }
+  if (signal?.aborted) return;
+  if (carryOversized) {
+    oversized = true;
+    parts = [];
+  } else if (carry.length > 0) {
+    await handleLine(carry);
+  }
+  if (!signal?.aborted) await flushMessage();
+}
+
+/**
+ * Posts one raw `.eml` message to `POST /api/import` with short retry on transient 429/5xx errors.
+ * @param {string} query
+ * @param {Uint8Array} bytes
+ * @param {AbortSignal} signal
+ */
+async function postImportMessage(query, bytes, signal) {
+  const delays = [250, 800];
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(`/api/import?${query}`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: { "x-cloudmail": "web", "content-type": "message/rfc822" },
+        body: /** @type {BodyInit} */ (/** @type {unknown} */ (bytes)),
+        signal,
+      });
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      throw new ApiError("Network error", 0);
+    }
+    if (res.type === "opaqueredirect" || res.status === 401) {
+      signedOut();
+      throw new ApiError("Your sign-in has expired.", 401);
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < delays.length) {
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+      continue;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.error || `${res.status} ${res.statusText}`, res.status);
+    return data;
+  }
+}
+
+function importDialog() {
+  closeMenus();
+  /** @type {File[]} */
+  let files = [];
+  /** @type {AbortController|null} */
+  let controller = null;
+  let running = false;
+  let finished = false;
+  const counts = { imported: 0, duplicates: 0, skipped: 0, failed: 0 };
+  /** @type {string[]} */
+  const errors = [];
+
+  const fileInput = h("input", {
+    type: "file",
+    accept: ".mbox,.eml",
+    multiple: true,
+    hidden: true,
+    onchange: (/** @type {any} */ e) => {
+      files = [...(e.target.files ?? [])];
+      updateControls();
+    },
+  });
+  const filesLabel = h("span", { class: "imp-files" }, "No file selected");
+  const pickBtn = h("button", { type: "button", class: "tool", onclick: () => fileInput.click() }, icon("upload"), "Choose files");
+  const folderSel = h(
+    "select",
+    { id: "imp-folder", "aria-label": "Destination folder", value: "auto" },
+    h("option", { value: "auto", selected: true }, "Auto (preserve Inbox / Archive)"),
+    h("option", { value: "archive" }, "Archive"),
+    h("option", { value: "inbox" }, "Inbox"),
+  );
+  const spamCheck = h("input", { type: "checkbox" });
+  const trashCheck = h("input", { type: "checkbox" });
+  const statusEl = h("div", { class: "imp-status" });
+  const numImported = h("strong", null, "0");
+  const numDup = h("strong", null, "0");
+  const numSkip = h("strong", null, "0");
+  const numFail = h("strong", null, "0");
+  const failStat = h("div", { class: "imp-stat" }, numFail, h("span", null, "Failed"));
+  const errList = h("ul", { class: "imp-errors", hidden: true });
+  const progressEl = h(
+    "div",
+    { class: "imp-progress", hidden: true },
+    statusEl,
+    h(
+      "div",
+      { class: "imp-stats" },
+      h("div", { class: "imp-stat" }, numImported, h("span", null, "Imported")),
+      h("div", { class: "imp-stat" }, numDup, h("span", null, "Duplicates")),
+      h("div", { class: "imp-stat" }, numSkip, h("span", null, "Skipped")),
+      failStat,
+    ),
+    errList,
+  );
+  const cancelBtn = h("button", { type: "button", class: "tool", onclick: () => handleCancel() }, "Cancel");
+  const startBtn = h("button", { type: "button", class: "send", disabled: true, onclick: () => runImport() }, "Import");
+  const closeBtn = h("button", { type: "button", class: "tool", onclick: () => handleClose(), title: "Close (Esc)", "aria-label": "Close" }, icon("x"));
+
+  const updateProgress = (/** @type {string} */ statusText) => {
+    statusEl.textContent = statusText;
+    numImported.textContent = String(counts.imported);
+    numDup.textContent = String(counts.duplicates);
+    numSkip.textContent = String(counts.skipped);
+    numFail.textContent = String(counts.failed);
+    failStat.classList.toggle("bad", counts.failed > 0);
+    if (errors.length) {
+      errList.hidden = false;
+      fill(errList, errors.map((msg) => h("li", null, msg)));
+    }
+  };
+
+  const updateControls = () => {
+    if (!files.length) filesLabel.textContent = "No file selected";
+    else if (files.length === 1) filesLabel.textContent = `${files[0].name} · ${size(files[0].size)}`;
+    else {
+      const totalBytes = files.reduce((n, f) => n + f.size, 0);
+      filesLabel.textContent = `${files.length} files · ${size(totalBytes)}`;
+    }
+    pickBtn.disabled = running;
+    folderSel.disabled = running;
+    spamCheck.disabled = running;
+    trashCheck.disabled = running;
+    startBtn.hidden = running || finished;
+    startBtn.disabled = running || !files.length;
+    cancelBtn.textContent = finished ? "Done" : "Cancel";
+  };
+
+  const close = () => {
+    controller?.abort();
+    activeImportAbort = null;
+    scrim.remove();
+  };
+
+  const handleClose = () => {
+    if (running) controller?.abort();
+    close();
+  };
+
+  const handleCancel = () => {
+    if (running) {
+      controller?.abort();
+      statusEl.textContent = "Cancelling…";
+      return;
+    }
+    close();
+  };
+
+  const recordError = (/** @type {string} */ msg) => {
+    counts.failed++;
+    if (errors.length < 5) errors.push(msg);
+  };
+
+  const runImport = async () => {
+    if (running || !files.length) return;
+    running = true;
+    finished = false;
+    counts.imported = counts.duplicates = counts.skipped = counts.failed = 0;
+    errors.length = 0;
+    errList.hidden = true;
+    progressEl.hidden = false;
+    controller = new AbortController();
+    activeImportAbort = () => controller?.abort();
+    const signal = controller.signal;
+    updateControls();
+    updateProgress("Importing…");
+
+    const params = new URLSearchParams({ folder: folderSel.value || "auto" });
+    if (spamCheck.checked) params.set("include_spam", "1");
+    if (trashCheck.checked) params.set("include_trash", "1");
+    const query = params.toString();
+
+    /** @type {Set<Promise<void>>} */
+    const inflight = new Set();
+    let fatalError = "";
+    const totalDone = () => counts.imported + counts.duplicates + counts.skipped + counts.failed;
+
+    try {
+      for (const file of files) {
+        if (signal.aborted) break;
+        await streamMboxMessages(
+          file,
+          async (item) => {
+            if (signal.aborted) return;
+            if (item.tooLarge) {
+              recordError(`${file.name} #${item.index}: larger than 25 MB`);
+              updateProgress(`Importing… ${totalDone()} processed`);
+              return;
+            }
+            if (!item.bytes) return;
+            while (inflight.size >= IMPORT_CONCURRENCY) {
+              await Promise.race(inflight);
+              if (signal.aborted) return;
+            }
+            const bytes = item.bytes;
+            const job = postImportMessage(query, bytes, signal)
+              .then((res) => {
+                if (res.status === "imported") counts.imported++;
+                else if (res.status === "duplicate") counts.duplicates++;
+                else if (res.status === "skipped") counts.skipped++;
+                else counts.imported++;
+              })
+              .catch((err) => {
+                if (signal.aborted) return;
+                if (err?.status === 401 || err?.status === 403 || err?.status === 404 || err?.status === 400) {
+                  // Fatal endpoint error (e.g. session expired or demo): abort remaining messages cleanly.
+                  if (err?.status === 401 || (err?.status === 400 && /demo/i.test(err.message))) {
+                    fatalError = err.message;
+                    controller?.abort();
+                  }
+                }
+                recordError(`${file.name} #${item.index}: ${err?.message || "import failed"}`);
+              })
+              .finally(() => {
+                inflight.delete(job);
+                if (!signal.aborted) updateProgress(`Importing… ${totalDone()} processed`);
+              });
+            inflight.add(job);
+          },
+          { signal },
+        );
+      }
+      await Promise.allSettled([...inflight]);
+    } catch (err) {
+      if (!signal.aborted) recordError(err?.message || "Could not read file");
+    }
+
+    running = false;
+    finished = true;
+    activeImportAbort = null;
+    const finalMsg = fatalError
+      ? fatalError
+      : signal.aborted
+        ? `Import cancelled (${totalDone()} processed).`
+        : totalDone() === 0
+          ? "No messages found in selected files."
+          : `Import complete (${totalDone()} processed).`;
+    updateProgress(finalMsg);
+    updateControls();
+    if (counts.imported > 0) {
+      clearThreadCache();
+      await idbClearStores(["threads", "views"]);
+      refresh();
+    }
+  };
+
+  const scrim = h(
+    "div",
+    { class: "scrim", onclick: (/** @type {Event} */ e) => e.target === scrim && !running && close() },
+    h(
+      "div",
+      {
+        class: "dialog import-dialog",
+        role: "dialog",
+        "aria-label": "Import mail",
+        onkeydown: (/** @type {KeyboardEvent} */ e) => {
+          if (e.key === "Escape") handleClose();
+        },
+      },
+      h("div", { class: "dialog-head" }, h("h3", null, "Import mail"), closeBtn),
+      h("p", { class: "imp-note" }, "Choose .mbox (Google Takeout, Apple Mail, Thunderbird) or .eml files."),
+      h("div", { class: "imp-drop" }, fileInput, pickBtn, filesLabel),
+      h(
+        "div",
+        { class: "imp-opts" },
+        h("div", { class: "imp-row" }, h("label", { for: "imp-folder" }, "Folder"), folderSel),
+        h(
+          "div",
+          { class: "imp-checks" },
+          h("label", null, spamCheck, "Include Spam"),
+          h("label", null, trashCheck, "Include Trash"),
+        ),
+      ),
+      progressEl,
+      h("div", { class: "dialog-foot" }, h("span", { class: "grow" }), cancelBtn, startBtn),
+    ),
+  );
+  document.body.append(scrim);
+  pickBtn.focus();
 }
 
 /** Ends this browser's session (the Worker forgets it), then shows the sign-in page. */

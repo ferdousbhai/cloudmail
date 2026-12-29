@@ -1535,6 +1535,11 @@ export function createDemoEngine(now = Date.now(), origin = "") {
     if (M === "GET" && path === "/api/web/passkeys") return { status: 200, data: { passkeys: [] } };
     if (M === "DELETE" && /^\/api\/web\/passkeys\/[\w-]+$/.test(path)) return { status: 200, data: { ok: true } };
     if (path.startsWith("/auth/passkey/")) return { status: 400, error: "Passkeys aren't available in the demo." };
+    if (path === "/api/import") {
+      return M === "POST"
+        ? { status: 400, error: "Mail import isn't available in the demo." }
+        : { status: 405, error: "method not allowed" };
+    }
 
     if (M === "GET" && path === "/api/screener") {
       return { status: 200, data: { senders: listScreener() } };

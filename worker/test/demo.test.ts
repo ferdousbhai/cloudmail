@@ -284,4 +284,5 @@ test("demo handles optional contacts, collab, invite, push, and passkey routes g
   expect(await (await req("/api/push/subscriptions")).json()).toEqual({ subscriptions: [] });
   expect(await (await req("/api/web/passkeys")).json()).toEqual({ passkeys: [] });
   expect((await post("/auth/passkey/register/options", {})).status).toBe(400);
+  expect((await post("/api/import?folder=auto", undefined, { "content-type": "message/rfc822" })).status).toBe(400);
 });

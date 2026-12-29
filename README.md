@@ -175,11 +175,13 @@ cloudmail compose --to a@x.com --subject Invoice -m "Attached." --attach invoice
 cloudmail draft create --to a@x.com --subject Invoice -m "Attached."   # also: --reply-to <tid>
 cloudmail draft list                          # show | edit | send | delete <did>
 cloudmail search invoice --from jane@x.com --date last_30_days --attachment pdfs
+cloudmail import ~/Takeout/Mail/*.mbox --dry-run    # preview & stream-import Gmail Takeout .mbox / .eml
 cloudmail watch --folder all                  # real-time push over WebSocket (--thread, --exit-on-first, --timeout)
 ```
 
 - **Search refinements**: `--from`, `--to`, `--subject`, `--exact`, `--any`, `--none`, `--date` (`last_7_days`, `last_30_days`, `last_90_days`, `<year>`, or `--since`/`--before` ms), `--in inbox|archive|sent`, `--attachment` (`any`, `images`, `pdfs`, `calendar_invites`, `documents`, `spreadsheets`, `presentations`, `media`, `zip_files`), `--starred`, `--label <name>`.
 - **Push (`watch`)**: uses a per-user Hibernating Durable Object WebSocket (free tier, zero idle cost) with automatic reconnect and catch-up. Scope to one conversation and bound runtime with `--thread <tid> --since <ms> --exit-on-first --timeout 2h`. Older workers fall back to `--interval` polling (default 30s).
+- **Mail import**: stream-import Google Takeout `.mbox`, Apple Mail/Thunderbird `.mbox`, or `.eml` files with `cloudmail import <paths...> [--dry-run] [--folder auto|archive|inbox] [--user <name>]` (or the **Import** modal in the Web PWA) — preserves historical dates, threading, `X-Gmail-Labels` (Inbox/Sent/Starred/Unread + custom labels), and attachments with idempotent deduplication.
 - **Drafts**: live on the Worker (`5` in the app; threads with pending reply drafts show *Draft* / `has_draft`). Open compose windows also keep a local crash-recovery copy (without attachments) until sent, saved, or discarded.
 - **Desktop links & locale**: register `mailto:` via `xdg-mime default cloudmail.desktop x-scheme-handler/mailto`. `cloudmail open <id>` accepts `t_…` (marks read), `d_…`, `mailto:`, `cloudmail:screener`, and `cloudmail:drafts` (refuses anything else). Follows Omarchy's language and RTL settings live.
 
@@ -233,7 +235,7 @@ cloudmail web status
 - **Cloudflare OAuth client** (create once under *Manage Account › OAuth clients*): response types *Code* + *ID Token*, grant *Authorization Code*, token auth *None (PKCE)*, redirect URL `https://mail.yourdomain.com/auth/callback` (one per admin host; extra hosts on an invited user's domain show Google sign-in only), scope *User Details Read*. `web cloudflare` pins sign-in to your Cloudflare `/user` ID.
 - **Google OAuth client**: *Web application* with redirect URI `https://mail.yourdomain.com/auth/callback`; `web google` stores the secret as Worker secret `GOOGLE_CLIENT_SECRET` via stdin.
 - **Headless token permissions**: also add **Zone: Workers Routes (Edit)**, **User: User Details (Read)**, and (to remove legacy Cloudflare Access apps) **Account: Access: Apps and Policies (Edit)**.
-- **Features**: Screener, Inbox (*New for you* / *Previously seen*), **Reply Later**, **Set Aside**, **snooze**, Gmail-style search (`from:`, `has:attachment`, `older_than:7d`, `is:starred`, `label:`), stars (`*`), colored labels (`t`), forward (`f`/`F`), 10-second server-side **Undo Send**, **passkey** onboarding & sign-in, opt-in **Web Push** notifications for Inbox mail (sender & subject only), **contacts autocomplete**, **`.ics` calendar invite** cards with Accept/Maybe/Decline RSVP, **shared-mailbox collaboration** (assignee claim, internal notes, live drafting collision warning — hidden on personal inboxes), sanitized sandboxed HTML frames with strict CSP, WebSocket push, and installable PWA with instant in-tab + bounded per-account IndexedDB stale-while-revalidate caching (wiped on sign-out via `Clear-Site-Data`, session expiry, or account switch; `/api/*` stays `private, no-store`). Note: `s`/`l` map to Set Aside / Reply Later in web, and star / labels in desktop.
+- **Features**: Screener, Inbox (*New for you* / *Previously seen*), **Reply Later**, **Set Aside**, **snooze**, Gmail-style search (`from:`, `has:attachment`, `older_than:7d`, `is:starred`, `label:`), stars (`*`), colored labels (`t`), forward (`f`/`F`), 10-second server-side **Undo Send**, **passkey** onboarding & sign-in, opt-in **Web Push** notifications for Inbox mail (sender & subject only), **contacts autocomplete**, **`.ics` calendar invite** cards with Accept/Maybe/Decline RSVP, **shared-mailbox collaboration** (assignee claim, internal notes, live drafting collision warning — hidden on personal inboxes), client-side streaming **`.mbox`/`.eml` mail import**, sanitized sandboxed HTML frames with strict CSP, WebSocket push, and installable PWA with instant in-tab + bounded per-account IndexedDB stale-while-revalidate caching (wiped on sign-out via `Clear-Site-Data`, session expiry, or account switch; `/api/*` stays `private, no-store`). Note: `s`/`l` map to Set Aside / Reply Later in web, and star / labels in desktop.
 
 ## Bar widget
 
@@ -315,7 +317,6 @@ CLI / desktop app / browser ─HTTPS─▶ Worker /api/*  ─▶ Email Service (
 - **Linux & Apple Silicon macOS**: desktop apps and CLI target Omarchy/Linux (`x86_64` & `aarch64`, Secret Service keyring) and Apple Silicon macOS 15+ (`arm64`, macOS Keychain); no Windows build yet.
 - **No native mobile app**: use the installable [web client](#web-client), Claude's [MCP connector](#from-claudeai-and-other-apps-mcp), or `--forward-to`.
 - **Cloudflare plan & beta caps**: sending requires Workers Paid (~$5/mo, 3,000 emails/mo included, then $0.35/1,000); Email Sending caps encoded messages at 5 MiB (~3.5 MiB attachments) and 50 recipients. Receiving and `watch` push fit the free plan.
-- **No mail import**: starts from mail received after setup.
 - **Small-group model**: one admin + invited users + shared mailboxes (forward-only on join); no org roles or groups.
 
 ## Security notes

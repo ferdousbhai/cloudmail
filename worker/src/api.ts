@@ -922,6 +922,7 @@ export async function handleApi(req: Request, env: Env, ctx?: ExecutionContext, 
     (await handleContactsApi(req, env, u, url)) ??
     (await handleCalendarApi(req, env, u, url, ctx)) ??
     (await handleCollabApi(req, env, u, url, ctx)) ??
+    (path === "/api/import" ? await (await import("./import")).handleImportApi(req, env, u, url) : null) ??
     (path === "/api/mcp/clients" || path.startsWith("/api/mcp/clients/") ? await (await import("./oauth")).connections(env, u, req, url) : null);
   if (more) return more;
 

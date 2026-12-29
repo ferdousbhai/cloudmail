@@ -696,13 +696,15 @@ function bootAppTab(opts: {
     String,
     RegExp,
     Error,
+    AbortController,
+    Uint8Array,
     confirm: () => true,
     ...(opts.extraGlobals ?? {}),
   };
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
   vm.runInContext(
-    `${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, togglePush, passkeysDialog, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`,
+    `${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, togglePush, passkeysDialog, importDialog, streamMboxMessages, isMboxFromSeparator, unescapeMboxrdLine, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`,
     ctx,
   );
   return { api: sandbox.__test, assigned, body };
@@ -1469,4 +1471,120 @@ test("signOut and togglePush never hang when no Service Worker is registered, an
   await tab.api.signOut();
   expect(fetches).toContain("POST /auth/logout");
   expect(tab.assigned).toEqual(["/"]);
+});
+
+test("PWA streaming .mbox splitter handles chunk boundaries, CRLF/LF, mboxrd >From unescaping, oversized cap, and Import modal uploads", async () => {
+  const idb = new FakeIndexedDB();
+  const importedPayloads: { url: string; ct: string; csrf: string; body: string }[] = [];
+  const statuses = ["imported", "duplicate", "skipped"];
+  let call = 0;
+  const tab = bootAppTab({
+    idb,
+    fetch: async (url, init = {}) => {
+      const respond = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", type: "basic", json: async () => data });
+      if (url.startsWith("/api/web/boot")) {
+        return respond({
+          user: { name: "owner" },
+          identities: [{ name: "Me", email: "me@example.org" }],
+          shared_mailboxes: [],
+          counts: { inbox_unread: 0 },
+          labels: [],
+          view: "inbox",
+          threads: [],
+        });
+      }
+      if (url.startsWith("/api/import")) {
+        const bytes = init.body as Uint8Array;
+        importedPayloads.push({
+          url,
+          ct: init.headers?.["content-type"] ?? "",
+          csrf: init.headers?.["x-cloudmail"] ?? "",
+          body: new TextDecoder().decode(bytes),
+        });
+        return respond({ ok: true, status: statuses[call++] ?? "imported", thread_id: `t_${call}` });
+      }
+      if (url === "/api/views") return respond({ counts: { inbox_unread: 1 } });
+      if (url === "/api/labels") return respond({ labels: [] });
+      if (url.startsWith("/api/views/inbox")) return respond({ threads: [] });
+      return respond({ ok: true });
+    },
+  });
+  await flush();
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  // Separator detection & mboxrd unescaping unit checks.
+  expect(tab.api.isMboxFromSeparator(enc.encode("From 1789@xxx Mon Jan 01 12:34:56 +0000 2024\r\n"))).toBe(true);
+  expect(tab.api.isMboxFromSeparator(enc.encode("From a@b.com 2024-01-01T00:00:00Z\n"))).toBe(true);
+  expect(tab.api.isMboxFromSeparator(enc.encode("From the desk of Alice\n"))).toBe(false);
+  expect(dec.decode(tab.api.unescapeMboxrdLine(enc.encode(">From prose\n")))).toBe("From prose\n");
+  expect(dec.decode(tab.api.unescapeMboxrdLine(enc.encode(">>From nested\r\n")))).toBe(">From nested\r\n");
+  expect(dec.decode(tab.api.unescapeMboxrdLine(enc.encode("> quoted reply\n")))).toBe("> quoted reply\n");
+
+  // Stream a 3-message mbox (with BOM, CRLF & LF, mboxrd >From / >>From, prose From, and an oversized middle message)
+  // using tiny 17-byte slices to stress chunk boundaries.
+  const mboxText =
+    "\uFEFFFrom 1@xxx Mon Jan 01 10:00:00 +0000 2024\r\n" +
+    "From: Ann <ann@a.example>\r\n" +
+    "Subject: First\r\n" +
+    "\r\n" +
+    ">From the top\r\n" +
+    ">>From nested\r\n" +
+    "From prose inside body\r\n" +
+    "\r\n" +
+    "From 2@xxx Tue Jan 02 10:00:00 +0000 2024\n" +
+    "From: Big <big@b.example>\n" +
+    "Subject: Huge\n" +
+    "\n" +
+    "X".repeat(300) +
+    "\n\n" +
+    "From 3@xxx Wed Jan 03 10:00:00 +0000 2024\n" +
+    "From: Bo <bo@b.example>\n" +
+    "Subject: Third\n" +
+    "\n" +
+    "Done.\n";
+  const blob = new Blob([mboxText]);
+  const items: { index: number; text?: string; tooLarge?: boolean }[] = [];
+  await tab.api.streamMboxMessages(
+    blob,
+    async (item: any) => {
+      items.push(item.tooLarge ? { index: item.index, tooLarge: true } : { index: item.index, text: dec.decode(item.bytes) });
+    },
+    { chunkBytes: 17, maxBytes: 250 },
+  );
+  expect(items).toHaveLength(3);
+  expect(items[0].text).toContain("From the top\r\n>From nested\r\nFrom prose inside body\r\n");
+  expect(items[0].text).not.toContain(">>From nested");
+  expect(items[1]).toEqual({ index: 2, tooLarge: true });
+  expect(items[2].text).toContain("Subject: Third\n\nDone.\n");
+
+  // Exercise Import modal end-to-end: pick a 2-message .mbox + 1 .eml, click Import, verify headers & live counts.
+  tab.api.importDialog();
+  const dialog = tab.body.querySelector(".import-dialog");
+  expect(dialog).toBeTruthy();
+  const fileInput = dialog.querySelector("input");
+  const mboxFile = Object.assign(
+    new Blob([
+      "From 1@xxx Mon Jan 01 10:00:00 +0000 2024\nFrom: a@a.example\nSubject: One\n\n>From hi\n\n" +
+        "From 2@xxx Tue Jan 02 10:00:00 +0000 2024\nFrom: b@b.example\nSubject: Two\n\nSecond\n",
+    ]),
+    { name: "Mail.mbox" },
+  );
+  const emlFile = Object.assign(new Blob(["From: c@c.example\r\nSubject: Three\r\n\r\nThird\r\n"]), { name: "single.eml" });
+  fileInput.listeners.change[0]({ target: { files: [mboxFile, emlFile] } });
+  const importBtn = dialog.querySelector(".send");
+  importBtn.listeners.click[0]({});
+  // Wait for async streaming & concurrent fetches to settle.
+  for (let i = 0; i < 10; i++) await flush();
+
+  expect(importedPayloads).toHaveLength(3);
+  for (const p of importedPayloads) {
+    expect(p.url).toBe("/api/import?folder=auto");
+    expect(p.ct).toBe("message/rfc822");
+    expect(p.csrf).toBe("web");
+  }
+  expect(importedPayloads[0].body).toContain("\nFrom hi\n");
+  const statNums = dialog.querySelectorAll(".imp-stat").map((el: FakeElement) => el.querySelector("strong")?.textContent);
+  expect(statNums).toEqual(["1", "1", "1", "0"]);
 });

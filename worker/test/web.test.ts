@@ -972,3 +972,90 @@ test("Shared-mailbox collaboration routes through worker.fetch, notifies on repl
   expect((await request(env, OWNER_TOKEN, "DELETE", "/api/users/sara?purge=1")).status).toBe(200);
   expect(db.query("SELECT assignee_user_id FROM shared_thread_state").all()).toEqual([{ assignee_user_id: null }]);
 });
+
+test("POST /api/import works end-to-end through worker.fetch for bearer CLI and Web PWA sessions with CSRF & admin guards", async () => {
+  await inviteSara();
+  const eml = [
+    "From: Maya Chen <maya@chen.example>",
+    `To: ${ME}`,
+    "Subject: Imported receipt",
+    "Date: Mon, 02 Feb 2026 10:00:00 +0000",
+    "Message-ID: <imp-e2e-1@chen.example>",
+    "X-Gmail-Labels: Inbox,Unread,Starred,Receipts",
+    "",
+    "Order #4412 confirmed.",
+  ].join("\r\n");
+
+  // 1. Web session missing CSRF header is refused (403); cross-site is refused (403).
+  const cookie = await sessionCookie(ME);
+  const noCsrf = await worker.fetch(
+    new Request(`https://${HOST}/api/import?folder=auto`, {
+      method: "POST",
+      headers: { cookie, "content-type": "message/rfc822" },
+      body: eml,
+    }),
+    env,
+    ctx,
+  );
+  expect(noCsrf.status).toBe(403);
+
+  // 2. Web session cannot use ?user=sara (browser sessions are never admin -> 403).
+  const webOtherUser = await worker.fetch(
+    new Request(`https://${HOST}/api/import?folder=auto&user=sara`, {
+      method: "POST",
+      headers: { cookie, "x-cloudmail": "web", "sec-fetch-site": "same-origin", "content-type": "message/rfc822" },
+      body: eml,
+    }),
+    env,
+    ctx,
+  );
+  expect(webOtherUser.status).toBe(403);
+
+  // 3. Valid Web session POST imports the message, creates custom label, and deduplicates on retry.
+  const webImp = await worker.fetch(
+    new Request(`https://${HOST}/api/import?folder=auto`, {
+      method: "POST",
+      headers: { cookie, "x-cloudmail": "web", "sec-fetch-site": "same-origin", "content-type": "message/rfc822" },
+      body: eml,
+    }),
+    env,
+    ctx,
+  );
+  expect(webImp.status).toBe(200);
+  const impData = (await webImp.json()) as { ok: boolean; status: string; thread_id: string };
+  expect(impData).toMatchObject({ ok: true, status: "imported" });
+  expect(impData.thread_id).toMatch(/^t_/);
+
+  const webDup = await worker.fetch(
+    new Request(`https://${HOST}/api/import?folder=auto`, {
+      method: "POST",
+      headers: { cookie, "x-cloudmail": "web", "sec-fetch-site": "same-origin", "content-type": "message/rfc822" },
+      body: eml,
+    }),
+    env,
+    ctx,
+  );
+  expect(webDup.status).toBe(200);
+  expect(await webDup.json()).toMatchObject({ ok: true, status: "duplicate", thread_id: impData.thread_id });
+
+  const inbox = (await webJson<{ threads: { id: string; starred: boolean; unread: boolean; labels: { name: string }[] }[] }>(ME, "GET", "/api/views/inbox")).body.threads;
+  expect(inbox).toHaveLength(1);
+  expect(inbox[0]).toMatchObject({ id: impData.thread_id, starred: true, unread: true });
+  expect(inbox[0].labels.map((l) => l.name)).toEqual(["Receipts"]);
+
+  // 4. Admin bearer token can import directly into Sara's mailbox via ?user=sara.
+  const saraEml = eml.replace(ME, SARA).replace("<imp-e2e-1@chen.example>", "<imp-e2e-sara@chen.example>");
+  const adminImp = await worker.fetch(
+    new Request("https://cloudmail.test.workers.dev/api/import?folder=auto&user=sara", {
+      method: "POST",
+      headers: { authorization: `Bearer ${OWNER_TOKEN}`, "content-type": "message/rfc822" },
+      body: saraEml,
+    }),
+    env,
+    ctx,
+  );
+  expect(adminImp.status).toBe(200);
+  expect(await adminImp.json()).toMatchObject({ ok: true, status: "imported" });
+  const saraInbox = (await webJson<Threads>(SARA, "GET", "/api/views/inbox")).body.threads;
+  expect(saraInbox.map((t) => t.subject)).toEqual(["Imported receipt"]);
+});

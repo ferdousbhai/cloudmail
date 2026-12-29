@@ -83,6 +83,7 @@ Encoding: JSON in/out, Unix ms timestamps, errors `{ "error": "message" }` with 
 | POST | `/api/senders/:email` | `{ "status": "approved"\|"blocked" }` | `{ "ok": true, "moved": n }`; `approved` moves screener+blocked to `inbox` (blocked returns unread); `blocked` moves screener to `blocked` |
 | GET | `/api/senders` | `?status=approved\|pending\|blocked` (default `approved`) | `{ "senders": [{ "email", "name", "status", "decided_at" }] }` |
 | POST | `/api/send` | see below | `{ "ok": true, "thread_id", "message", "warning"? }` (if `warning` is set, mail was sent but not stored: do not retry) |
+| POST | `/api/import` | raw RFC 822 `.eml` (`Content-Type: message/rfc822`, <= 25 MiB); `?folder=auto\|archive\|inbox`, `user=<name>` (admin), `include_spam=1`, `include_trash=1`, `preserve_labels=0`, `approve_sent=0` | `{ "ok": true, "status": "imported"\|"duplicate"\|"skipped", "thread_id"?, "message_id"?, "reason"? }`; preserves historical dates & `X-Gmail-Labels`, deduplicates idempotently, triggers no forwarding/push/watchers |
 | GET | `/api/drafts` | optional `limit` (default 50, max 200), `cursor`, `thread_id` | `{ "drafts": [DraftSummary], "next_cursor"? }` newest first; pass `next_cursor` back as `cursor` until a page has none |
 | POST | `/api/drafts` | `send` fields (no `html`; only valid `from` required) or `forward_message_id`/`forward_thread_id` + `time_zone` | `{ "ok": true, "draft", "forwarded"?: { "messages", "attachments" } }`; validates `from`, addresses, `reply_to_message_id` (`404`), size (`413`) |
 | GET | `/api/drafts/:id` | | `{ "draft" }` |
@@ -164,6 +165,10 @@ Email Routing rules per address are managed via Cloudflare's `cf` CLI (`cloudmai
 ### Forwarding
 
 `POST /api/drafts` with `forward_message_id` or `forward_thread_id` (mutually exclusive; disallowed with `reply_to_message_id`) builds a Gmail-style quoted draft (`---------- Forwarded message ---------`, headers in `time_zone` or UTC, `Fwd: ` subject default), copies non-inline attachments from R2 before any added `attachments`, and returns `"forwarded": { "messages", "attachments" }`. Missing `forwarded` on a pre-forward worker signals `worker_outdated`.
+
+### Mail import (`POST /api/import`)
+
+Imports historical RFC 822 `.eml` messages (used by `cloudmail import` and the Web PWA Import modal for Google Takeout `.mbox`, Apple Mail, Thunderbird, or standalone `.eml` files). Accepts `Content-Type: message/rfc822`, `application/octet-stream`, or empty (`415` otherwise) up to 25 MiB (`413` if larger). Parses `X-Gmail-Labels` (including RFC 2047 Q/B-encoded and quoted CSV labels) to skip `Spam`, `Trash`, and `Draft` unless requested (`include_spam=1`, `include_trash=1`), map `Sent` / `Inbox` / `Unread` / `Starred` and custom labels (creating missing labels), preserve historical `Date:` timestamps and forward/out-of-order threading, deduplicate idempotently by `(user_id, message_id)` (or deterministic SHA-256 fallback), and approve outgoing recipients via `ON CONFLICT DO NOTHING` (`approve_sent=0` disables). Triggers zero forwarding, Web Push, shared-mailbox fan-out, or watcher notifications. Non-admin callers specifying `?user=` receive `403`.
 
 ## Web client
 
