@@ -4,9 +4,10 @@ import { deleteThread, type Folder, type NewAttachment, type NewMessage, senderS
 import { DEFAULT_SETTINGS, getSettings, type Mailbox, mailboxes, matchingMemberIds, matchMailbox, memberIds } from "./mailboxes";
 import { OWNER } from "./users";
 import { notifyWatchers } from "./watchers";
+import { notifyPush } from "./webpush";
 import { type Address, flattenAddresses, messageIdList, normalizeEmail, normalizeMessageId, toArrayBuffer } from "./util";
 
-export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
+export async function handleEmail(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void> {
   const envelopeTo = normalizeEmail(message.to);
 
   // Whose mail this is: every member of the exact mailbox (or its domain's `*@domain` catch-all), each of whom keeps
@@ -31,7 +32,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const parsed = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
     for (const userId of userIds) {
       try {
-        await ingest(raw, parsed, envelopeTo, normalizeEmail(message.from), userId, await mailboxes(env, userId), env);
+        await ingest(raw, parsed, envelopeTo, normalizeEmail(message.from), userId, await mailboxes(env, userId), env, ctx);
       } catch (err) {
         // One member's copy failing leaves the others theirs.
         console.error("ingest failed", err);
@@ -212,6 +213,7 @@ async function ingest(
   userId: string,
   boxes: Mailbox[],
   env: Env,
+  ctx?: ExecutionContext,
 ): Promise<void> {
   const messageId = normalizeMessageId(parsed.messageId);
   const inReplyTo = normalizeMessageId(parsed.inReplyTo);
@@ -388,4 +390,15 @@ async function ingest(
   }
   // Stored, and in the folder it stays in: the user's watchers hear of it now.
   await notifyWatchers(env, userId);
+  const landed = await env.DB.prepare("SELECT folder FROM threads WHERE id = ? AND user_id = ?")
+    .bind(stored.threadId, userId)
+    .first<{ folder: Folder }>()
+    .catch((err) => {
+      console.error("web push folder check failed", err);
+      return null;
+    });
+  if (landed?.folder === "inbox") {
+    const sender = from.name.replace(/[\u0000-\u001f\u007f]/g, "").trim() || from.email;
+    await notifyPush(env, userId, { thread_id: stored.threadId, sender, subject: message.subject }, ctx);
+  }
 }
