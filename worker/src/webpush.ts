@@ -20,6 +20,7 @@ const HEADER_BYTES = 16 + 4 + 1 + 65; // salt (16) + rs (4) + idlen (1) + keyid 
 
 const MAX_ENDPOINT_LEN = 2048;
 const MAX_LABEL_LEN = 120;
+const MAX_API_BODY_BYTES = 16 * 1024;
 const MAX_SUBSCRIPTIONS_PER_USER = 20;
 const DEFAULT_VAPID_TTL_S = 12 * 3600;
 const MAX_VAPID_TTL_S = 24 * 3600 - 60;
@@ -112,12 +113,29 @@ function cleanLine(input: string, maxLen: number): string {
   return input.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
-async function readJson<T>(req: Request): Promise<T | null> {
+type JsonReadResult<T> = { ok: true; value: T } | { ok: false; status: 400 | 413; error: string };
+
+async function readJson<T>(req: Request): Promise<JsonReadResult<T>> {
+  const contentLength = Number(req.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_API_BODY_BYTES) {
+    return { ok: false, status: 413, error: "request body too large" };
+  }
+  let text: string;
   try {
-    const parsed = (await req.json()) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as T) : null;
+    text = await req.text();
   } catch {
-    return null;
+    return { ok: false, status: 400, error: "invalid JSON" };
+  }
+  if (ENC.encode(text).byteLength > MAX_API_BODY_BYTES) {
+    return { ok: false, status: 413, error: "request body too large" };
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { ok: true, value: parsed as T }
+      : { ok: false, status: 400, error: "invalid JSON" };
+  } catch {
+    return { ok: false, status: 400, error: "invalid JSON" };
   }
 }
 
@@ -409,8 +427,9 @@ export async function handlePushApi(req: Request, env: Env, u: Caller, url: URL)
     }
 
     if (method === "POST") {
-      const body = await readJson<SubscribeBody>(req);
-      if (!body) return error("invalid JSON");
+      const parsed = await readJson<SubscribeBody>(req);
+      if (!parsed.ok) return error(parsed.error, parsed.status);
+      const body = parsed.value;
 
       const endpointErr = validatePushEndpoint(body.endpoint);
       if (endpointErr) return error(endpointErr);
@@ -459,8 +478,10 @@ export async function handlePushApi(req: Request, env: Env, u: Caller, url: URL)
     }
 
     if (method === "DELETE") {
-      const body = await readJson<{ endpoint?: unknown }>(req);
-      if (!body || typeof body.endpoint !== "string" || !body.endpoint) {
+      const parsed = await readJson<{ endpoint?: unknown }>(req);
+      if (!parsed.ok) return error(parsed.error, parsed.status);
+      const body = parsed.value;
+      if (typeof body.endpoint !== "string" || !body.endpoint) {
         return error("endpoint must be a non-empty string");
       }
       const res = await env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?")
@@ -539,6 +560,7 @@ async function sendToSubscription(
         ttl: PUSH_TTL_HEADER,
       },
       body,
+      redirect: "manual",
       signal: controller.signal,
     });
     await res.body?.cancel().catch(() => {});

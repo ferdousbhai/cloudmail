@@ -433,6 +433,20 @@ test("subscription CRUD is strictly user_id-scoped, upserts cleanly, and caps at
   expect(badPost?.status).toBe(400);
   const badDel = await handlePushApi(new Request(badJsonUrl, { method: "DELETE", body: "{not-json" }), env, OWNER_CALLER, badJsonUrl);
   expect(badDel?.status).toBe(400);
+
+  // Oversized POST/DELETE subscription bodies are rejected with 413 (via content-length header or actual body size).
+  const bigBody = JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/x", label: "a".repeat(20_000) });
+  const bigPost = await handlePushApi(new Request(badJsonUrl, { method: "POST", body: bigBody }), env, OWNER_CALLER, badJsonUrl);
+  expect(bigPost?.status).toBe(413);
+  const bigDel = await handlePushApi(new Request(badJsonUrl, { method: "DELETE", body: bigBody }), env, OWNER_CALLER, badJsonUrl);
+  expect(bigDel?.status).toBe(413);
+  const bigHeaderPost = await handlePushApi(
+    new Request(badJsonUrl, { method: "POST", headers: { "content-length": "20000" }, body: "{}" }),
+    env,
+    OWNER_CALLER,
+    badJsonUrl,
+  );
+  expect(bigHeaderPost?.status).toBe(413);
 });
 
 // ---------- 4. SSRF endpoint validation & malformed key rejection ----------
@@ -580,6 +594,7 @@ test("ingest pushes ONLY on Inbox mail (never Screener/Blocked/spoofed), omits b
   expect(sent).toHaveLength(1);
   expect(sent[0].url).toBe(ownerEndpoint);
   expect(sent[0].init.method).toBe("POST");
+  expect(sent[0].init.redirect).toBe("manual");
 
   const headers = new Headers(sent[0].init.headers);
   expect(headers.get("content-encoding")).toBe("aes128gcm");
@@ -694,6 +709,24 @@ test("ingest pushes ONLY on Inbox mail (never Screener/Blocked/spoofed), omits b
   expect(capturedBody).not.toBeNull();
   const truncPayload = JSON.parse(DEC.decode((await independentDecryptAes128Gcm(capturedBody!, ownerRec503.keyPair, ownerRec503.authRaw)).plaintext));
   expect(truncPayload).toEqual({ thread_id: "t_trunc", sender: "S".repeat(120), subject: "X".repeat(200) });
+  expect((await pushApi(OWNER_CALLER, "GET", "/api/push/subscriptions"))?.body.subscriptions).toHaveLength(1);
+
+  // 3xx redirect from a push endpoint uses redirect: "manual" (never follows SSRF redirects and doesn't treat as ok/410).
+  let redirectCalls = 0;
+  let seenRedirectMode: RequestRedirect | undefined;
+  await notifyPush(
+    env,
+    OWNER,
+    { thread_id: "t_redir", sender: "Alice", subject: "Redirect guard" },
+    undefined,
+    (async (_u: string | URL | Request, init?: RequestInit) => {
+      redirectCalls++;
+      seenRedirectMode = init?.redirect;
+      return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } });
+    }) as typeof fetch,
+  );
+  expect(redirectCalls).toBe(1);
+  expect(seenRedirectMode).toBe("manual");
   expect((await pushApi(OWNER_CALLER, "GET", "/api/push/subscriptions"))?.body.subscriptions).toHaveLength(1);
 
   // 8) Shared mailbox: sender approved by Owner but still Screened for Sara pushes ONLY to Owner.
