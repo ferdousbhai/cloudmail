@@ -6,7 +6,7 @@
  */
 import { handleApi } from "./api";
 import { webBoot } from "./extras";
-import { handleAuth, sessionFor, signInConfig, signInPage } from "./signin";
+import { allowsCloudflare, handleAuth, sessionFor, signInConfig, signInPage } from "./signin";
 import { error, isWebRequest, json, PERMISSIONS_POLICY, webSettings } from "./util";
 import { openWatcher } from "./watchers";
 import appCss from "../web/app.css?raw";
@@ -146,7 +146,8 @@ export async function handleWeb(req: Request, env: Env, ctx?: ExecutionContext):
   if (!session) {
     if (path.startsWith("/api/")) return withHeaders(error("sign in first", 401));
     if (req.method !== "GET" && req.method !== "HEAD") return withHeaders(error("method not allowed", 405));
-    return signInPage(env, { config: await signInConfig(env) });
+    const [config, cfAllowed] = await Promise.all([signInConfig(env), allowsCloudflare(env, url.hostname)]);
+    return signInPage(env, { config, cfAllowed });
   }
   const caller = session.caller;
 

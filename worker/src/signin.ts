@@ -18,7 +18,7 @@
  */
 import type { Caller } from "./users";
 import { OWNER } from "./users";
-import { normalizeEmail, PERMISSIONS_POLICY, toHex } from "./util";
+import { normalizeEmail, PERMISSIONS_POLICY, toHex, webSettings } from "./util";
 
 export type ProviderName = "cloudflare" | "google";
 
@@ -65,10 +65,37 @@ export async function signInConfig(env: Env): Promise<SignInConfig> {
   return row ?? { cloudflare_client_id: "", admin_cloudflare_id: "", google_client_id: "" };
 }
 
-/** Which sign-ins work: Cloudflare's needs its client and the admin's id, Google's its client and secret. */
-export function enabled(config: SignInConfig, env: Env): Record<ProviderName, boolean> {
+/**
+ * Whether Cloudflare (admin) sign-in is offered on `hostname`.
+ *
+ * The primary web host (`webSettings(env).host`) always allows admin sign-in when configured. Any
+ * additional host whose closest matching mailbox domain belongs solely to non-admin user(s) is a
+ * user host and omits Cloudflare sign-in.
+ */
+export async function allowsCloudflare(env: Env, hostname: string): Promise<boolean> {
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  const web = webSettings(env);
+  if (!web || host === web.host) return true;
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT user_id, domain
+     FROM (
+       SELECT user_id, lower(substr(email, instr(email, '@') + 1)) AS domain
+       FROM mailbox_members
+       WHERE instr(email, '@') > 0
+     )
+     WHERE ?1 = domain OR (length(?1) > length(domain) AND substr(?1, length(?1) - length(domain)) = '.' || domain)`,
+  )
+    .bind(host)
+    .all<{ user_id: string; domain: string }>();
+  if (!rows.results.length) return true;
+  const maxLen = Math.max(...rows.results.map((r) => r.domain.length));
+  return rows.results.some((r) => r.domain.length === maxLen && r.user_id === OWNER);
+}
+
+/** Which sign-ins work on this host: Cloudflare's needs its client, the admin's id, and an admin host; Google's its client and secret. */
+export function enabled(config: SignInConfig, env: Env, cfAllowed = true): Record<ProviderName, boolean> {
   return {
-    cloudflare: !!config.cloudflare_client_id && !!config.admin_cloudflare_id,
+    cloudflare: cfAllowed && !!config.cloudflare_client_id && !!config.admin_cloudflare_id,
     google: !!config.google_client_id && !!env.GOOGLE_CLIENT_SECRET,
   };
 }
@@ -229,6 +256,7 @@ export async function sessionFor(req: Request, env: Env): Promise<Session | null
     .first<{ user_id: string; provider: ProviderName; identity: string; name: string; session_key: string }>();
   if (!row) return null;
   if (!(await crypto.subtle.verify("HMAC", await importHmacKey(row.session_key), parts.mac, ENC.encode(`session.${parts.value}`)))) return null;
+  if (row.provider === "cloudflare" && !(await allowsCloudflare(env, new URL(req.url).hostname))) return null;
   // In the browser nobody is the admin: managing people and machines stays with the command line.
   return { caller: { id: row.user_id, name: row.name, admin: false, machine: null }, provider: row.provider, identity: row.identity };
 }
@@ -416,17 +444,17 @@ export async function handleAuth(req: Request, env: Env, url: URL, ctx?: Executi
 async function login(env: Env, url: URL): Promise<Response> {
   const name = url.searchParams.get("with");
   const next = safeNext(url.searchParams.get("next")) ?? undefined;
-  const config = await signInConfig(env);
-  const on = enabled(config, env);
-  if (name !== "cloudflare" && name !== "google") return signInPage(env, { config, next });
-  if (!on[name]) return signInPage(env, { config, next, error: `Sign-in with ${PROVIDERS[name].label} isn't set up here.` }, 404);
+  const [config, cfAllowed] = await Promise.all([signInConfig(env), allowsCloudflare(env, url.hostname)]);
+  const on = enabled(config, env, cfAllowed);
+  if (name !== "cloudflare" && name !== "google") return signInPage(env, { config, cfAllowed, next });
+  if (!on[name]) return signInPage(env, { config, cfAllowed, next, error: `Sign-in with ${PROVIDERS[name].label} isn't set up here.` }, 404);
   const provider = PROVIDERS[name];
   let doc: Discovery;
   try {
     doc = await discover(provider);
   } catch (err) {
     console.error("sign-in discovery", err);
-    return signInPage(env, { config, next, error: `${provider.label} can't be reached just now. Try again in a moment.` }, 502);
+    return signInPage(env, { config, cfAllowed, next, error: `${provider.label} can't be reached just now. Try again in a moment.` }, 502);
   }
   const pending: Pending = { provider: name, state: random(16), nonce: random(16), verifier: random(32), exp: Math.floor(Date.now() / 1000) + PENDING_TTL_S, next };
   const to = new URL(doc.authorization_endpoint);
@@ -455,10 +483,10 @@ async function readPending(req: Request, env: Env): Promise<Pending | null> {
 }
 
 async function callback(req: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
-  const [config, pending] = await Promise.all([signInConfig(env), readPending(req, env)]);
+  const [config, pending, cfAllowed] = await Promise.all([signInConfig(env), readPending(req, env), allowsCloudflare(env, url.hostname)]);
   const clear = setCookie(PENDING_COOKIE, "", 0);
   const page = (error: string, status: number) => {
-    const res = signInPage(env, { config, error }, status);
+    const res = signInPage(env, { config, cfAllowed, error }, status);
     res.headers.append("set-cookie", clear);
     return res;
   };
@@ -469,7 +497,7 @@ async function callback(req: Request, env: Env, url: URL, ctx?: ExecutionContext
   if (!code) return page("This sign-in has expired. Sign in again.", 400);
   const name = pending.provider;
   const provider = PROVIDERS[name];
-  if (!enabled(config, env)[name]) return page(`Sign-in with ${provider.label} isn't set up here.`, 404);
+  if (!enabled(config, env, cfAllowed)[name]) return page(`Sign-in with ${provider.label} isn't set up here.`, 404);
   const clientId = name === "cloudflare" ? config.cloudflare_client_id : config.google_client_id;
 
   let doc: Discovery;
@@ -555,16 +583,24 @@ a.button.other{background:var(--raised);color:var(--fg);border:1px solid var(--l
  * The sign-in page: a button for each sign-in that is set up, each coming back to `next` when it is given. Never a
  * 200, so the service worker never keeps it as the app's page.
  */
-export function signInPage(env: Env, { config, error, next }: { config: SignInConfig; error?: string; next?: string }, status = 401): Response {
-  const on = enabled(config, env);
+export function signInPage(
+  env: Env,
+  { config, cfAllowed = true, error, next }: { config: SignInConfig; cfAllowed?: boolean; error?: string; next?: string },
+  status = 401,
+): Response {
+  const on = enabled(config, env, cfAllowed);
   const back = safeNext(next) ? `&amp;next=${encodeURIComponent(next as string)}` : "";
   const buttons = [
     on.cloudflare ? `<a class="button" href="/auth/login?with=cloudflare${back}">Sign in with Cloudflare</a>` : "",
     on.google ? `<a class="button${on.cloudflare ? " other" : ""}" href="/auth/login?with=google${back}">Sign in with Google</a>` : "",
   ].join("");
+  const hint =
+    on.cloudflare && on.google
+      ? `<p class="muted">The admin signs in with their Cloudflare account; everyone else with the Google account the admin let in.</p>`
+      : "";
   const body = buttons
-    ? `${buttons}<p class="muted">The admin signs in with their Cloudflare account${on.google ? "; everyone else with the Google account the admin let in" : ""}.</p>`
-    : `<p>Sign-in isn't set up yet. The admin runs <code>cloudmail web cloudflare --client-id …</code>.</p>`;
+    ? `${buttons}${hint}`
+    : `<p>Sign-in isn't set up yet. The admin runs <code>cloudmail web ${cfAllowed ? "cloudflare" : "google"} --client-id …</code>.</p>`;
   const nonce = random(16);
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign in · Cloudmail</title><style nonce="${nonce}">${STYLE}</style></head><body><main><h1>Cloudmail</h1>${error ? `<p class="note">${esc(error)}</p>` : ""}${body}</main></body></html>`;
   return new Response(html, {

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import worker from "../src/index";
-import { clearSignInCaches, verifyIdToken } from "../src/signin";
+import { clearSignInCaches, createSession, verifyIdToken } from "../src/signin";
 import { ENDPOINTS, type Providers, providers } from "./oidc";
 import { addMailbox, d1, migrate, r2, request, watchers } from "./support";
 
@@ -250,12 +250,100 @@ test("signed out, the page is the sign-in page: a button for each sign-in set up
   // A bearer token is no way in on the web client's host.
   expect((await web("GET", "/api/threads", [], { authorization: `Bearer ${OWNER_TOKEN}` })).status).toBe(401);
 
-  // Without Google's secret, only Cloudflare; with nothing set up, a word for the admin.
+  // Without Google's secret, only Cloudflare (no two-button hint); with nothing set up, a word for the admin.
   env = { ...env, GOOGLE_CLIENT_SECRET: undefined } as Env;
-  expect(await (await web("GET", "/")).text()).not.toContain("with=google");
+  const cfOnly = await (await web("GET", "/")).text();
+  expect(cfOnly).toContain('href="/auth/login?with=cloudflare"');
+  expect(cfOnly).not.toContain("with=google");
+  expect(cfOnly).not.toContain('class="muted"');
   expect((await web("GET", "/auth/login?with=google")).status).toBe(404);
   db.run("UPDATE web_signin SET cloudflare_client_id = '', admin_cloudflare_id = ''");
   expect(await (await web("GET", "/")).text()).toContain("cloudmail web cloudflare --client-id");
+});
+
+test("an additional host on a non-admin user's domain omits Cloudflare sign-in and refuses it", async () => {
+  await invite("sara", SARA);
+  await allow(SARAS_GOOGLE, "sara");
+  const saraHost = "mail.example.net";
+  const ownerAlias = "mails.example.org";
+  env = { ...env, WEB_HOST: `${HOST}, ${ownerAlias}, ${saraHost}` } as Env;
+  const onHost = (host: string, method: string, path: string, cookies: string[] = []) =>
+    worker.fetch(new Request(`https://${host}${path}`, { method, headers: { cookie: cookies.join("; ") } }), env, ctx);
+
+  // Sara's host: primary Google button only, no Cloudflare option or admin hint.
+  const page = await onHost(saraHost, "GET", "/");
+  expect(page.status).toBe(401);
+  const html = await page.text();
+  expect(html).toContain('<a class="button" href="/auth/login?with=google">Sign in with Google</a>');
+  expect(html).not.toContain("with=cloudflare");
+  expect(html).not.toContain("Cloudflare");
+  expect(html).not.toContain('class="muted"');
+
+  // Direct ?with=cloudflare is refused (404), and /auth/login?next=… (MCP OAuth redirect) stays Google-only.
+  const cfLogin = await onHost(saraHost, "GET", "/auth/login?with=cloudflare");
+  expect(cfLogin.status).toBe(404);
+  expect(await cfLogin.text()).not.toContain("with=cloudflare");
+  const nextPage = await onHost(saraHost, "GET", `/auth/login?next=${encodeURIComponent("/oauth/authorize?client_id=c1")}`);
+  const nextHtml = await nextPage.text();
+  expect(nextHtml).toContain('href="/auth/login?with=google&amp;next=%2Foauth%2Fauthorize%3Fclient_id%3Dc1"');
+  expect(nextHtml).not.toContain("with=cloudflare");
+
+  // Google sign-in works end-to-end on Sara's host, and a cancelled callback stays Google-only.
+  const start = await onHost(saraHost, "GET", "/auth/login?with=google");
+  expect(start.status).toBe(303);
+  const authUrl = new URL(start.headers.get("location")!);
+  expect(authUrl.searchParams.get("redirect_uri")).toBe(`https://${saraHost}/auth/callback`);
+  const cancelled = await onHost(saraHost, "GET", `/auth/callback?error=access_denied&state=${authUrl.searchParams.get("state")}`, cookiesOf(start));
+  expect(cancelled.status).toBe(400);
+  const cancelledHtml = await cancelled.text();
+  expect(cancelledHtml).toContain("Sign-in was cancelled");
+  expect(cancelledHtml).not.toContain("with=cloudflare");
+
+  const start2 = await onHost(saraHost, "GET", "/auth/login?with=google");
+  const back = new URL(p.authorize(start2.headers.get("location")!, { email: SARAS_GOOGLE, email_verified: true }));
+  const done = await onHost(saraHost, "GET", `${back.pathname}${back.search}`, cookiesOf(start2));
+  expect(done.status).toBe(303);
+  const saraSession = cookiesOf(done).find((c) => c.startsWith("__Host-cloudmail-session="))!;
+  expect(await (await onHost(saraHost, "GET", "/api/web/session", [saraSession])).json()).toEqual({
+    user: { name: "sara" },
+    signed_in_with: "google",
+    email: SARAS_GOOGLE,
+  });
+
+  // Even a pre-existing Cloudflare session cookie is rejected on a user-only host.
+  const cfCookie = (await createSession(env, "owner", "cloudflare", ADMIN_ID)).split(";")[0];
+  expect((await onHost(saraHost, "GET", "/api/web/session", [cfCookie])).status).toBe(401);
+  expect((await onHost(ownerAlias, "GET", "/api/web/session", [cfCookie])).status).toBe(200);
+
+  // Owner's alias host keeps both Cloudflare and Google.
+  const aliasHtml = await (await onHost(ownerAlias, "GET", "/")).text();
+  expect(aliasHtml).toContain('href="/auth/login?with=cloudflare"');
+  expect(aliasHtml).toContain('href="/auth/login?with=google"');
+
+  // If Google is off on Sara's host, the setup note points to `web google`, not `web cloudflare`.
+  const noGoogle = { ...env, GOOGLE_CLIENT_SECRET: undefined } as Env;
+  const offHtml = await (await worker.fetch(new Request(`https://${saraHost}/`), noGoogle, ctx)).text();
+  expect(offHtml).toContain("cloudmail web google --client-id");
+  expect(offHtml).not.toContain("with=cloudflare");
+
+  // Subdomain specificity: sara@sub.example.org makes mail.sub.example.org Google-only despite me@example.org.
+  await invite("sara", "sara@sub.example.org");
+  env = { ...env, WEB_HOST: `${HOST}, mail.sub.example.org` } as Env;
+  expect(await (await onHost("mail.sub.example.org", "GET", "/")).text()).not.toContain("with=cloudflare");
+
+  // Catch-all *@catch.example owned by sara also makes mail.catch.example Google-only.
+  await invite("sara", "*@catch.example");
+  env = { ...env, WEB_HOST: `${HOST}, mail.catch.example` } as Env;
+  expect(await (await onHost("mail.catch.example", "GET", "/")).text()).not.toContain("with=cloudflare");
+
+  // Once the owner also has a mailbox on example.net, Cloudflare sign-in returns there.
+  addMailbox(db, "admin@example.net", { name: "Admin" });
+  env = { ...env, WEB_HOST: `${HOST}, ${saraHost}` } as Env;
+  expect(await (await onHost(saraHost, "GET", "/")).text()).toContain('href="/auth/login?with=cloudflare"');
+
+  // The primary host (hosts[0]) always keeps Cloudflare sign-in so the admin is never locked out.
+  env = { ...env, WEB_HOST: "mail.catch.example" } as Env;
+  expect(await (await onHost("mail.catch.example", "GET", "/")).text()).toContain('href="/auth/login?with=cloudflare"');
 });
 
 // ---------- sessions ----------
