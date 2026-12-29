@@ -4,6 +4,7 @@ mod app;
 mod cli;
 mod docs;
 mod drafts;
+mod import;
 mod init;
 mod labels;
 mod mail;
@@ -154,6 +155,7 @@ fn dispatch(ctx: &Ctx, command: Option<Command>) -> CliResult {
         Command::Draft(d) => drafts::draft(ctx, d),
         Command::Attachment(a) => mail::attachment(ctx, a),
         Command::Raw(a) => mail::raw(ctx, &a),
+        Command::Import(a) => import::run(ctx, &a),
         Command::Sync(a) => sync::sync(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Bar(a) => mail::bar(ctx, &a),

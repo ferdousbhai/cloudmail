@@ -17,6 +17,8 @@ struct Req {
     method: String,
     path: String,
     body: Value,
+    raw_body: Vec<u8>,
+    content_type: String,
     auth: String,
 }
 
@@ -59,7 +61,8 @@ fn mock_push(
                         parts.next().unwrap_or("").to_string(),
                         parts.next().unwrap_or("").to_string(),
                     );
-                    let (mut len, mut auth, mut upgrade, mut key) = (0usize, String::new(), false, String::new());
+                    let (mut len, mut auth, mut content_type, mut upgrade, mut key) =
+                        (0usize, String::new(), String::new(), false, String::new());
                     loop {
                         let mut h = String::new();
                         reader.read_line(&mut h).unwrap();
@@ -71,6 +74,7 @@ fn mock_push(
                         match k.to_ascii_lowercase().as_str() {
                             "content-length" => len = v.trim().parse().unwrap_or(0),
                             "authorization" => auth = v.trim().to_string(),
+                            "content-type" => content_type = v.trim().to_string(),
                             "upgrade" => upgrade = v.trim().eq_ignore_ascii_case("websocket"),
                             "sec-websocket-key" => key = v.trim().to_string(),
                             _ => {}
@@ -82,6 +86,8 @@ fn mock_push(
                         method,
                         path,
                         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                        raw_body: body,
+                        content_type,
                         auth,
                     };
                     log.lock().unwrap().push(req.clone());
@@ -4498,4 +4504,356 @@ fn empty_states_are_explicit_and_never_silent_or_ansi_polluted() {
     assert_fails!(o, "usage");
     let v = json_out(&o);
     assert!(v["error"]["hint"].as_str().unwrap().contains("Try: pass -m"), "{v}");
+}
+
+// ---------- cloudmail import ----------
+
+#[test]
+fn import_dry_run_scans_mbox_locally_without_network() {
+    let m = mock(default_handler);
+    let dir = temp_home("import-dry");
+    let mbox = dir.join("takeout.mbox");
+    let contents = concat!(
+        "From 111@xxx Mon Jan 01 10:00:00 +0000 2024\r\n",
+        "X-Gmail-Labels: Inbox,Important,Starred,Unread,Category Personal,\r\n",
+        " Work,\"Receipts, 2024\",=?UTF-8?Q?Caf=C3=A9?=\r\n",
+        "From: alice@example.com\r\n",
+        "Subject: Budget\r\n",
+        "\r\n",
+        "Hello budget.\r\n",
+        "\r\n",
+        "From 222@xxx Tue Jan 02 11:00:00 +0000 2024\r\n",
+        "X-Gmail-Labels: Sent,Opened,Travel\r\n",
+        "From: me@example.com\r\n",
+        "Subject: Flight\r\n",
+        "\r\n",
+        "Booked!\r\n",
+        "\r\n",
+        "From 333@xxx Wed Jan 03 12:00:00 +0000 2024\r\n",
+        "X-Gmail-Labels: Spam\r\n",
+        "From: spam@bad.biz\r\n",
+        "Subject: Win\r\n",
+        "\r\n",
+        "Spam.\r\n",
+        "\r\n",
+        "From 444@xxx Thu Jan 04 13:00:00 +0000 2024\r\n",
+        "X-Gmail-Labels: Trash,Inbox\r\n",
+        "From: old@example.com\r\n",
+        "Subject: Trashed\r\n",
+        "\r\n",
+        "Deleted.\r\n",
+        "\r\n",
+        "From 555@xxx Fri Jan 05 14:00:00 +0000 2024\r\n",
+        "X-Gmail-Labels: Draft\r\n",
+        "From: me@example.com\r\n",
+        "Subject: WIP\r\n",
+        "\r\n",
+        "Draft.\r\n",
+        "\r\n",
+        "From 666@xxx Sat Jan 06 15:00:00 +0000 2024\r\n",
+        "From: plain@example.com\r\n",
+        "Subject: Plain\r\n",
+        "\r\n",
+        "No gmail labels.\r\n"
+    );
+    std::fs::write(&mbox, contents).unwrap();
+
+    // Works completely offline (no CLOUDMAIL_API_URL / CLOUDMAIL_API_TOKEN configured).
+    let o = cloudmail_env(
+        &m,
+        &["import", mbox.to_str().unwrap(), "--dry-run"],
+        None,
+        &[("CLOUDMAIL_API_URL", None), ("CLOUDMAIL_API_TOKEN", None)],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(requests(&m).is_empty(), "dry-run must make zero HTTP calls");
+
+    let v = json_out(&o);
+    assert_eq!(v["ok"], true);
+    let d = &v["data"];
+    assert_eq!(d["dry_run"], true);
+    assert_eq!(d["total"], 6);
+    assert_eq!(d["would_import"], 3);
+    assert_eq!(d["would_skip_spam"], 1);
+    assert_eq!(d["would_skip_trash"], 1);
+    assert_eq!(d["would_skip_draft"], 1);
+    assert_eq!(d["inbox"], 1);
+    assert_eq!(d["sent"], 1);
+    assert_eq!(d["starred"], 1);
+    assert_eq!(d["unread"], 1);
+    assert_eq!(d["labels"], json!(["Café", "Receipts, 2024", "Travel", "Work"]));
+    assert!(d["total_bytes"].as_u64().unwrap() > 0);
+
+    // Flags adjust dry-run preview counts (--folder archive, --include-spam, --include-trash, --no-labels).
+    let o2 = cloudmail(
+        &m,
+        &[
+            "import",
+            mbox.to_str().unwrap(),
+            "--dry-run",
+            "--folder",
+            "archive",
+            "--include-spam",
+            "--include-trash",
+            "--no-labels",
+        ],
+        None,
+    );
+    assert!(o2.status.success(), "{}", String::from_utf8_lossy(&o2.stderr));
+    let d2 = &json_out(&o2)["data"];
+    assert_eq!(d2["would_import"], 5);
+    assert_eq!(d2["would_skip_spam"], 0);
+    assert_eq!(d2["would_skip_trash"], 0);
+    assert_eq!(d2["would_skip_draft"], 1);
+    assert_eq!(d2["inbox"], 0);
+    assert_eq!(d2["labels"], json!([]));
+
+    // Human (--styled) output is concise and ANSI-free.
+    let styled = cloudmail(&m, &["import", mbox.to_str().unwrap(), "--dry-run", "--styled"], None);
+    assert!(styled.status.success());
+    let text = String::from_utf8(styled.stdout).unwrap();
+    assert!(text.contains("Dry run (no mail uploaded)"), "{text}");
+    assert!(text.contains("6 total"), "{text}");
+    assert!(!text.contains('\x1b'), "ANSI leaked: {text:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_live_mbox_query_params_dedupe_skipped_and_retry() {
+    let transient_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let transient_bg = transient_once.clone();
+    let m = mock(move |req| {
+        if req.method == "POST" && req.path.starts_with("/api/import?") {
+            let text = String::from_utf8_lossy(&req.raw_body);
+            if text.contains("Subject: Transient") && !transient_bg.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return (503, br#"{"error":"temporary overload"}"#.to_vec(), "application/json");
+            }
+            if text.contains("Subject: Duplicate") {
+                return ok(json!({ "ok": true, "status": "duplicate", "thread_id": "t_dup" }));
+            }
+            if text.contains("Subject: SkipMe") {
+                return ok(json!({ "ok": true, "status": "skipped", "reason": "draft" }));
+            }
+            if text.contains("Subject: BadMsg") {
+                return (400, br#"{"error":"malformed message"}"#.to_vec(), "application/json");
+            }
+            return ok(json!({
+                "ok": true,
+                "status": "imported",
+                "thread_id": "t_imp",
+                "message_id": "m_imp"
+            }));
+        }
+        default_handler(req)
+    });
+
+    let dir = temp_home("import-live");
+    let mbox = dir.join("mail.mbox");
+    let contents = concat!(
+        "From a@example.com Mon Jan 01 00:00:00 +0000 2024\n",
+        "From: a@example.com\n",
+        "Subject: Transient\n",
+        "\n",
+        ">From Alice\n",
+        ">>From Bob\n",
+        "\n",
+        "From b@example.com Mon Jan 01 00:01:00 +0000 2024\n",
+        "From: b@example.com\n",
+        "Subject: Duplicate\n",
+        "\n",
+        "Already there.\n",
+        "\n",
+        "From c@example.com Mon Jan 01 00:02:00 +0000 2024\n",
+        "From: c@example.com\n",
+        "Subject: SkipMe\n",
+        "\n",
+        "Skip me.\n",
+        "\n",
+        "From d@example.com Mon Jan 01 00:03:00 +0000 2024\n",
+        "From: d@example.com\n",
+        "Subject: Good\n",
+        "\n",
+        "All good.\n",
+        "\n",
+        "From e@example.com Mon Jan 01 00:04:00 +0000 2024\n",
+        "From: e@example.com\n",
+        "Subject: BadMsg\n",
+        "\n",
+        "Corrupt.\n"
+    );
+    std::fs::write(&mbox, contents).unwrap();
+
+    let o = cloudmail(
+        &m,
+        &[
+            "import",
+            mbox.to_str().unwrap(),
+            "--user",
+            "sam",
+            "--folder",
+            "archive",
+            "--include-spam",
+            "--include-trash",
+            "--no-labels",
+            "--no-approve-sent",
+            "--concurrency",
+            "2",
+        ],
+        None,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = json_out(&o);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["total"], 5);
+    assert_eq!(v["data"]["imported"], 2);
+    assert_eq!(v["data"]["duplicates"], 1);
+    assert_eq!(v["data"]["skipped"], 1);
+    assert_eq!(v["data"]["failed"], 1);
+    assert_eq!(v["data"]["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(v["data"]["errors"][0]["index"], 5);
+    assert_eq!(v["data"]["errors"][0]["error"], "malformed message");
+    assert!(v["summary"].as_str().unwrap().contains("1 failed"), "{v}");
+
+    let reqs = requests(&m);
+    assert_eq!(reqs.len(), 6, "5 messages + 1 retry for transient 503");
+    for r in &reqs {
+        assert_eq!(r.method, "POST");
+        assert_eq!(
+            r.path,
+            "/api/import?folder=archive&user=sam&include_spam=1&include_trash=1&preserve_labels=0&approve_sent=0"
+        );
+        assert_eq!(r.content_type, "message/rfc822");
+    }
+    let transient_req = reqs
+        .iter()
+        .find(|r| String::from_utf8_lossy(&r.raw_body).contains("Subject: Transient"))
+        .unwrap();
+    let body_text = String::from_utf8_lossy(&transient_req.raw_body);
+    assert!(
+        body_text.contains("\nFrom Alice\n>From Bob\n"),
+        "unescaped body:\n{body_text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_directory_walk_and_single_eml() {
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter_bg = counter.clone();
+    let m = mock(move |req| {
+        if req.method == "POST" && req.path.starts_with("/api/import?") {
+            let n = counter_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            return ok(json!({
+                "ok": true,
+                "status": "imported",
+                "thread_id": format!("t_{n}"),
+                "message_id": format!("m_{n}")
+            }));
+        }
+        default_handler(req)
+    });
+
+    let dir = temp_home("import-dir");
+    let sub = dir.join("b_sub");
+    let apple = dir.join("c_apple.mbox");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&apple).unwrap();
+
+    // Unrelated file must be ignored.
+    std::fs::write(dir.join("notes.txt"), "ignore me").unwrap();
+    std::fs::write(
+        dir.join("a_first.eml"),
+        "From: a@example.com\r\nSubject: First EML\r\n\r\nOne\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("nested.mbox"),
+        concat!(
+            "From x@example.com Mon Jan 01 00:00:00 +0000 2024\n",
+            "From: x@example.com\nSubject: Second MBOX 1\n\nTwo\n\n",
+            "From y@example.com Mon Jan 01 00:01:00 +0000 2024\n",
+            "From: y@example.com\nSubject: Third MBOX 2\n\nThree\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        apple.join("mbox"),
+        "From z@example.com Mon Jan 01 00:02:00 +0000 2024\nFrom: z@example.com\nSubject: Fourth Apple\n\nFour\n",
+    )
+    .unwrap();
+
+    // Recursive directory walk with --concurrency 1 verifies deterministic sorted order.
+    let o = cloudmail(&m, &["import", dir.to_str().unwrap(), "--concurrency", "1"], None);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = json_out(&o);
+    assert_eq!(v["data"]["total"], 4);
+    assert_eq!(v["data"]["imported"], 4);
+    assert_eq!(v["data"]["failed"], 0);
+
+    let subjects: Vec<String> = requests(&m)
+        .iter()
+        .map(|r| {
+            String::from_utf8_lossy(&r.raw_body)
+                .lines()
+                .find(|l| l.starts_with("Subject:"))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        subjects,
+        vec![
+            "Subject: First EML",
+            "Subject: Second MBOX 1",
+            "Subject: Third MBOX 2",
+            "Subject: Fourth Apple",
+        ]
+    );
+
+    // Single .eml import with --ids-only returns imported thread ID.
+    let single = dir.join("a_first.eml");
+    let o_ids = cloudmail(&m, &["import", single.to_str().unwrap(), "--ids-only"], None);
+    assert!(o_ids.status.success(), "{}", String::from_utf8_lossy(&o_ids.stderr));
+    assert_eq!(String::from_utf8_lossy(&o_ids.stdout).trim(), "t_5");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_outdated_worker_and_validation_errors() {
+    // Default mock returns 404 {"error":"not found"} on /api/import -> worker_outdated.
+    let m = mock(default_handler);
+    let dir = temp_home("import-err");
+    let eml = dir.join("one.eml");
+    std::fs::write(&eml, "From: a@example.com\nSubject: Hi\n\nBody\n").unwrap();
+
+    let o = cloudmail(&m, &["import", eml.to_str().unwrap()], None);
+    assert_fails!(o, "unavailable");
+    assert_eq!(json_out(&o)["error"]["code"], "worker_outdated");
+
+    // Nonexistent path -> not_found.
+    let missing = dir.join("does-not-exist.mbox");
+    let o = cloudmail(&m, &["import", missing.to_str().unwrap(), "--dry-run"], None);
+    assert_fails!(o, "not_found");
+
+    // Empty directory -> usage.
+    let empty = dir.join("empty_dir");
+    std::fs::create_dir_all(&empty).unwrap();
+    let o = cloudmail(&m, &["import", empty.to_str().unwrap(), "--dry-run"], None);
+    assert_fails!(o, "usage");
+
+    // Out-of-range concurrency -> usage.
+    let o = cloudmail(&m, &["import", eml.to_str().unwrap(), "--concurrency", "0"], None);
+    assert_fails!(o, "usage");
+    let o = cloudmail(&m, &["import", eml.to_str().unwrap(), "--concurrency", "11"], None);
+    assert_fails!(o, "usage");
+
+    // Empty --user -> usage.
+    let o = cloudmail(&m, &["import", eml.to_str().unwrap(), "--user", "   "], None);
+    assert_fails!(o, "usage");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

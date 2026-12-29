@@ -864,6 +864,83 @@ impl Client {
         self.put("/api/web/signin", change)
             .map_err(|e| plain_not_found(e, "sign people in to the web client itself"))
     }
+
+    /// Imports a single raw RFC 822 `.eml` message via `POST /api/import`.
+    pub fn import_eml(&self, raw_eml: &[u8], opts: &ImportOptions) -> Result<ImportResponse> {
+        let folder = if opts.folder.is_empty() { "auto" } else { &opts.folder };
+        let mut path = String::with_capacity(64);
+        path.push_str("/api/import?folder=");
+        crate::text::percent_encode_into(folder, &mut path);
+        if let Some(user) = opts.user.as_deref().filter(|u| !u.trim().is_empty()) {
+            path.push_str("&user=");
+            crate::text::percent_encode_into(user.trim(), &mut path);
+        }
+        if opts.include_spam {
+            path.push_str("&include_spam=1");
+        }
+        if opts.include_trash {
+            path.push_str("&include_trash=1");
+        }
+        if !opts.preserve_labels {
+            path.push_str("&preserve_labels=0");
+        }
+        if !opts.approve_sent {
+            path.push_str("&approve_sent=0");
+        }
+        let raw = Self::finish(self.inner.http.request(
+            "POST",
+            &self.url(&path),
+            &[("authorization", self.auth()), ("content-type", "message/rfc822")],
+            Some(raw_eml),
+            MAX_BODY,
+        ))
+        .map_err(|e| plain_not_found(e, "import mail"))?;
+        Self::decode(raw)
+    }
+}
+
+/// Options for importing a single raw RFC 822 `.eml` message via `POST /api/import`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportOptions {
+    /// Target folder: `"auto"`, `"archive"`, or `"inbox"`. Defaults to `"auto"`.
+    pub folder: String,
+    /// Target user name (admin only).
+    pub user: Option<String>,
+    /// Import messages labelled Spam (`include_spam=1`).
+    pub include_spam: bool,
+    /// Import messages labelled Trash (`include_trash=1`).
+    pub include_trash: bool,
+    /// Preserve custom labels from `X-Gmail-Labels` (default `true`; sends `preserve_labels=0` when `false`).
+    pub preserve_labels: bool,
+    /// Automatically approve recipients of imported Sent mail (default `true`; sends `approve_sent=0` when `false`).
+    pub approve_sent: bool,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            folder: "auto".into(),
+            user: None,
+            include_spam: false,
+            include_trash: false,
+            preserve_labels: true,
+            approve_sent: true,
+        }
+    }
+}
+
+/// Result returned by `POST /api/import` for a single message.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ImportResponse {
+    /// `"imported"`, `"duplicate"`, or `"skipped"`.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// How the web client signs people in: the admin through an OAuth client in their Cloudflare account, as the
@@ -1324,6 +1401,142 @@ mod tests {
                 "/api/drafts/d_2",
                 "/api/drafts/d_1",
             ]
+        );
+    }
+
+    #[test]
+    fn import_eml_sends_rfc822_and_query_params_and_detects_outdated_worker() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        #[derive(Clone)]
+        struct Seen {
+            method: String,
+            path: String,
+            content_type: String,
+            body: Vec<u8>,
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<Seen>::new()));
+        let seen_bg = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let seen = seen_bg.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut stream = stream;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut parts = line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_string();
+                        let path = parts.next().unwrap_or("").to_string();
+                        let mut len = 0usize;
+                        let mut content_type = String::new();
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = h.trim_end().split_once(':') {
+                                match k.to_ascii_lowercase().as_str() {
+                                    "content-length" => len = v.trim().parse().unwrap_or(0),
+                                    "content-type" => content_type = v.trim().to_string(),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let mut body = vec![0u8; len];
+                        if reader.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        seen.lock().unwrap().push(Seen {
+                            method,
+                            path: path.clone(),
+                            content_type,
+                            body,
+                        });
+                        let (status, resp_body) = if path.contains("user=missing") {
+                            (404, r#"{"error":"user not found"}"#.to_string())
+                        } else if path.contains("user=old") {
+                            (404, r#"{"error":"not found"}"#.to_string())
+                        } else if path.contains("folder=inbox") {
+                            (
+                                200,
+                                r#"{"ok":true,"status":"duplicate","thread_id":"t_dup"}"#.to_string(),
+                            )
+                        } else {
+                            (
+                                200,
+                                r#"{"ok":true,"status":"imported","thread_id":"t_1","message_id":"m_1"}"#.to_string(),
+                            )
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        if stream.write_all(resp.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        let c = client(url);
+        let eml = b"From: alice@example.com\r\nSubject: Hi\r\n\r\nHello\r\n";
+
+        let r1 = c.import_eml(eml, &ImportOptions::default()).unwrap();
+        assert_eq!(r1.status, "imported");
+        assert_eq!(r1.thread_id.as_deref(), Some("t_1"));
+        assert_eq!(r1.message_id.as_deref(), Some("m_1"));
+
+        let opts = ImportOptions {
+            folder: "inbox".into(),
+            user: Some("sam".into()),
+            include_spam: true,
+            include_trash: true,
+            preserve_labels: false,
+            approve_sent: false,
+        };
+        let r2 = c.import_eml(eml, &opts).unwrap();
+        assert_eq!(r2.status, "duplicate");
+        assert_eq!(r2.thread_id.as_deref(), Some("t_dup"));
+
+        let err_old = c
+            .import_eml(
+                eml,
+                &ImportOptions {
+                    user: Some("old".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err_old.kind, ErrorKind::WorkerOutdated);
+
+        let err_missing = c
+            .import_eml(
+                eml,
+                &ImportOptions {
+                    user: Some("missing".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err_missing.kind, ErrorKind::NotFound);
+
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].path, "/api/import?folder=auto");
+        assert_eq!(reqs[0].content_type, "message/rfc822");
+        assert_eq!(reqs[0].body, eml);
+        assert_eq!(
+            reqs[1].path,
+            "/api/import?folder=inbox&user=sam&include_spam=1&include_trash=1&preserve_labels=0&approve_sent=0"
         );
     }
 }

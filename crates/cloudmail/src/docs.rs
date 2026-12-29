@@ -242,6 +242,15 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "import",
+        &[
+            "cloudmail import ~/Downloads/All-mail.mbox --dry-run",
+            "cloudmail import ~/Downloads/All-mail.mbox",
+            "cloudmail import ./mail-export/ --folder archive --concurrency 6",
+            "cloudmail import message.eml --folder inbox --include-spam --no-labels",
+        ],
+    ),
+    (
         "sync",
         &[
             "cloudmail sync",
@@ -472,6 +481,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("starred", "List starred threads"),
             ("attachment", "List and save files from a thread"),
             ("raw", "Download a message's original .eml"),
+            ("import", "Import mail from .mbox files, .eml files, or directories"),
             ("sync", "Mirror threads to local Markdown files (1-way read-only)"),
             ("watch", "Stream new and updated threads as they arrive"),
             (
@@ -998,6 +1008,15 @@ touching `Drafts/`). Each thread file starts with YAML frontmatter (`id`, `folde
 `cloudmail send <draft.md>` reads YAML frontmatter (`to:` required unless `reply_to:` is set, optional `cc:`, `bcc:`,
 `from:`, `subject:`, `reply_to:`, `reply_all:`, `no_quote:`, `attach:`) and sends the Markdown/plain-text body after
 `---`. Off a terminal it requires `--yes` (except `--dry-run`); on send failure the draft file is left untouched.
+
+Import mail from `.mbox` (Google Takeout, Apple Mail, Thunderbird), `.eml` files, or directories:
+
+    cloudmail import ~/Downloads/All-mail.mbox --dry-run --json   # offline preview: counts and X-Gmail-Labels
+    cloudmail import ~/Downloads/All-mail.mbox --folder auto --concurrency 4
+    cloudmail import ./mail-export/ --user sam --folder archive --no-labels
+
+Messages are streamed line-by-line (capped at 25 MiB each) and deduplicated by the worker. `--dry-run` scans locally
+with zero network calls and reports `would_import`, spam/trash/draft skips, folder/flag counts, and custom labels.
 
 ## Search
 

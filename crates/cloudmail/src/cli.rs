@@ -92,6 +92,8 @@ pub enum Command {
     Attachment(AttachmentCommand),
     /// Download the original .eml of a received message
     Raw(RawArgs),
+    /// Import mail from .mbox files, .eml files, or directories (Google Takeout, Apple Mail, Thunderbird)
+    Import(ImportArgs),
 
     /// Mirror threads to local Markdown files (1-way read-only)
     Sync(SyncArgs),
@@ -705,6 +707,54 @@ pub struct RawArgs {
     /// Write to a file instead of stdout
     #[arg(long, short = 'o')]
     pub output: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ImportArgs {
+    /// One or more .mbox files, .eml files, or directories containing them
+    #[arg(required = true, num_args = 1.., value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+    /// Import into this user's mailbox (admin only; default: yours)
+    #[arg(long, value_name = "USER")]
+    pub user: Option<String>,
+    /// Where imported mail lands: auto (from X-Gmail-Labels, else archive), archive, or inbox
+    #[arg(long, value_enum, default_value_t = ImportFolder::Auto)]
+    pub folder: ImportFolder,
+    /// Also import messages labelled Spam (skipped by default)
+    #[arg(long)]
+    pub include_spam: bool,
+    /// Also import messages labelled Trash (skipped by default)
+    #[arg(long)]
+    pub include_trash: bool,
+    /// Do not create or apply custom labels from X-Gmail-Labels
+    #[arg(long)]
+    pub no_labels: bool,
+    /// Do not automatically approve recipients of imported Sent mail
+    #[arg(long)]
+    pub no_approve_sent: bool,
+    /// Concurrent upload workers (1 to 10)
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=10))]
+    pub concurrency: u32,
+    /// Scan inputs locally and report counts without uploading anything
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFolder {
+    Auto,
+    Archive,
+    Inbox,
+}
+
+impl ImportFolder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImportFolder::Auto => "auto",
+            ImportFolder::Archive => "archive",
+            ImportFolder::Inbox => "inbox",
+        }
+    }
 }
 
 #[derive(Args, Debug)]

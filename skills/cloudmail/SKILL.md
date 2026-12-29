@@ -22,6 +22,7 @@ Start: `cloudmail status --json` (`healthy: true` -> ready; `not_configured` -> 
 | Drafts (default!) | `cloudmail draft create --to E --subject S -m "…" [--from A] [--attach F]` · `cloudmail draft create --reply-to <tid> -m "…" [--all]` · `cloudmail draft list [--cursor C]` · `cloudmail draft show\|edit\|send <did>` · `cloudmail draft delete <did>... --yes` |
 | Reply / fwd / send | `cloudmail reply <tid> -m "…" [--all] [--dry-run]` · `cloudmail forward <tid>\|<mid> --to E [-m "…"] [--all] [--draft]` · `cloudmail compose --to E --subject S -m "…" [--from A] [--dry-run]` |
 | Labels / files / app | `cloudmail label list\|create\|rename\|color\|apply\|remove\|threads\|delete` · `cloudmail attachment list <tid>` · `cloudmail attachment save <aid> -o DIR` · `cloudmail open <tid>\|<did>` |
+| Import mail | `cloudmail import <path>... [--dry-run] [--folder auto\|archive\|inbox] [--user U] [--include-spam] [--include-trash] [--no-labels] [--no-approve-sent] [--concurrency N]` |
 | Watch replies | `cloudmail watch --folder all --thread <tid> --since <ms> --exit-on-first --timeout 2h` |
 
 No other `search` filters exist; never invent flags. IDs: `t_` thread, `m_` msg, `a_` file, `d_` draft. Long bodies: `--message-file F` or `-m -`. If `has_draft: true`, `draft edit` that `thread_id`. Help: `cloudmail <cmd> --help`, `cloudmail commands --json`.
