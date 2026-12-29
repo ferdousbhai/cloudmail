@@ -701,5 +701,5 @@ export async function handleImportApi(req: Request, env: Env, u: Caller, url: UR
     await approveOutgoingRecipients(env, targetUserId, [...to, ...cc, ...bcc], boxes);
   }
 
-  return json({ ok: true, status: "imported", thread_id: stored.threadId, message_id: stored.id });
+  return json({ ok: true, status: "imported", thread_id: stored.threadId, message_id: stored.id, folder: targetFolder });
 }

@@ -144,7 +144,8 @@ function when(ms) {
 function size(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 /** @param {{name?: string, email: string}} a */
 function addr(a) {
@@ -419,7 +420,7 @@ function renderSide() {
         "div",
         { class: "who-actions" },
         h("button", { class: "tool", onclick: passkeysDialog, title: "Manage passkeys" }, icon("key"), h("span", { class: "label" }, "Passkeys")),
-        h("button", { class: "tool", onclick: importDialog, title: "Import .mbox or .eml mail" }, icon("upload"), h("span", { class: "label" }, "Import")),
+        h("button", { class: "tool", onclick: importDialog, title: "Import mail" }, icon("upload"), h("span", { class: "label" }, "Import")),
         pushSupported()
           ? h(
               "button",
@@ -951,7 +952,23 @@ function renderList() {
       subtitle = S.loading ? "" : `${fresh.length} new · ${seen.length}${S.hasMore ? "+" : ""} seen`;
       if (fresh.length) rows.push(h("div", { class: "section" }, "New for you"), fresh.map(threadRow));
       if (seen.length) rows.push(h("div", { class: "section" }, "Previously seen"), seen.map(threadRow));
-      if (!threads.length && !S.loading) rows.push(empty("All caught up.", "New mail from people you've let in lands here."));
+      if (!threads.length && !S.loading) {
+        rows.push(
+          h(
+            "div",
+            { class: "empty" },
+            h("strong", null, "All caught up."),
+            "New mail from people you've let in lands here.",
+            !S.query.trim()
+              ? h(
+                  "div",
+                  { class: "empty-actions" },
+                  h("button", { type: "button", class: "more empty-import", onclick: importDialog }, icon("upload"), "Import from Gmail"),
+                )
+              : null,
+          ),
+        );
+      }
       const piles = [
         c.reply_later ? h("button", { class: "pile", onclick: () => go("reply_later") }, icon("later"), `Reply Later · ${c.reply_later}`) : null,
         c.set_aside ? h("button", { class: "pile", onclick: () => go("set_aside") }, icon("aside"), `Set Aside · ${c.set_aside}`) : null,
@@ -2886,11 +2903,420 @@ function passkeysDialog() {
   if (canCreate) nameInput.focus();
 }
 
-// ---------- streaming .mbox / .eml import ----------
+// ---------- streaming .zip / .tgz / .mbox / .eml import ----------
 
 const IMPORT_CHUNK_BYTES = 4 * 1024 * 1024;
 const IMPORT_MAX_MSG_BYTES = 25 * 1024 * 1024;
 const IMPORT_CONCURRENCY = 3;
+const GMAIL_TAKEOUT_URL = "https://takeout.google.com/settings/takeout/custom/gmail";
+const numFmt = new Intl.NumberFormat();
+
+/** Checks whether a relative archive/folder path is a mail file (`.mbox`, `.eml`, or Apple Mail `*.mbox/mbox`). @param {string} rawPath */
+function isMailImportPath(rawPath) {
+  if (!rawPath || rawPath.endsWith("/") || rawPath.endsWith("\\")) return false;
+  const parts = rawPath.replace(/\\/g, "/").split("/").filter((p) => p && p !== ".");
+  if (!parts.length) return false;
+  for (const p of parts) {
+    if (p === "__MACOSX" || p.startsWith("._")) return false;
+  }
+  const base = parts[parts.length - 1];
+  if (/\.(?:mbox|eml)$/i.test(base)) return true;
+  return base.toLowerCase() === "mbox" && parts.length >= 2 && /\.mbox$/i.test(parts[parts.length - 2]);
+}
+
+/** @param {string} name */
+const isZipName = (name) => /\.zip$/i.test(name);
+/** @param {string} name */
+const isTgzName = (name) => /\.(?:tgz|tar\.gz)$/i.test(name);
+
+/**
+ * Streams a `Blob` in bounded chunks while reporting compressed/raw byte progress.
+ * @param {Blob} blob
+ * @param {((delta: number) => void) | undefined} onBytes
+ * @param {AbortSignal | undefined} signal
+ * @param {number} [chunkBytes]
+ */
+function blobByteStream(blob, onBytes, signal, chunkBytes = 256 * 1024) {
+  let off = 0;
+  return new ReadableStream({
+    async pull(ctrl) {
+      if (signal?.aborted || off >= blob.size) {
+        ctrl.close();
+        return;
+      }
+      const end = Math.min(blob.size, off + chunkBytes);
+      const chunk = new Uint8Array(await blob.slice(off, end).arrayBuffer());
+      off = end;
+      onBytes?.(chunk.byteLength);
+      ctrl.enqueue(chunk);
+    },
+  });
+}
+
+/**
+ * Reads a `.zip` (including ZIP64 >4 GB archives) Central Directory via `File.slice()` and returns mail entries.
+ * @param {Blob & {name: string}} file
+ * @returns {Promise<{name: string, method: number, encrypted: boolean, compSize: number, uncompSize: number, localOffset: number}[]>}
+ */
+async function readZipMailEntries(file) {
+  const tailStart = Math.max(0, file.size - 65577);
+  const tail = new Uint8Array(await file.slice(tailStart, file.size).arrayBuffer());
+  const dv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  let eocdPos = -1;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50 && dv.getUint16(i + 20, true) === tail.length - i - 22) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) throw new Error(`${file.name} isn't a valid .zip file.`);
+
+  let cdCount = dv.getUint16(eocdPos + 10, true);
+  let cdSize = dv.getUint32(eocdPos + 12, true);
+  let cdOffset = dv.getUint32(eocdPos + 16, true);
+  const needsZip64 = cdCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff;
+
+  if (eocdPos >= 20 && dv.getUint32(eocdPos - 20, true) === 0x07064b50) {
+    const z64Off = Number(dv.getBigUint64(eocdPos - 12, true));
+    if (z64Off >= 0 && z64Off + 56 <= file.size) {
+      const z64 = new DataView(await file.slice(z64Off, z64Off + 56).arrayBuffer());
+      if (z64.getUint32(0, true) === 0x06064b50) {
+        cdCount = Number(z64.getBigUint64(32, true));
+        cdSize = Number(z64.getBigUint64(40, true));
+        cdOffset = Number(z64.getBigUint64(48, true));
+      }
+    }
+  } else if (needsZip64) {
+    throw new Error(`${file.name} has an unreadable ZIP64 header — unzip it and pick the .mbox file.`);
+  }
+  if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > file.size) {
+    throw new Error(`${file.name} isn't a valid .zip file.`);
+  }
+
+  const cd = new Uint8Array(await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer());
+  const cdv = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
+  const dec = new TextDecoder();
+  /** @type {{name: string, method: number, encrypted: boolean, compSize: number, uncompSize: number, localOffset: number}[]} */
+  const entries = [];
+  let pos = 0;
+  for (let seen = 0; seen < cdCount && pos + 46 <= cd.length; seen++) {
+    if (cdv.getUint32(pos, true) !== 0x02014b50) break;
+    const flags = cdv.getUint16(pos + 8, true);
+    const method = cdv.getUint16(pos + 10, true);
+    let compSize = cdv.getUint32(pos + 20, true);
+    let uncompSize = cdv.getUint32(pos + 24, true);
+    const nameLen = cdv.getUint16(pos + 28, true);
+    const extraLen = cdv.getUint16(pos + 30, true);
+    const commentLen = cdv.getUint16(pos + 32, true);
+    let localOffset = cdv.getUint32(pos + 42, true);
+    if (pos + 46 + nameLen + extraLen + commentLen > cd.length) break;
+    const name = dec.decode(cd.subarray(pos + 46, pos + 46 + nameLen));
+    if (uncompSize === 0xffffffff || compSize === 0xffffffff || localOffset === 0xffffffff) {
+      let ep = pos + 46 + nameLen;
+      const extraEnd = ep + extraLen;
+      while (ep + 4 <= extraEnd) {
+        const id = cdv.getUint16(ep, true);
+        const len = cdv.getUint16(ep + 2, true);
+        const end = Math.min(extraEnd, ep + 4 + len);
+        if (id === 0x0001) {
+          let p = ep + 4;
+          if (uncompSize === 0xffffffff && p + 8 <= end) {
+            uncompSize = Number(cdv.getBigUint64(p, true));
+            p += 8;
+          }
+          if (compSize === 0xffffffff && p + 8 <= end) {
+            compSize = Number(cdv.getBigUint64(p, true));
+            p += 8;
+          }
+          if (localOffset === 0xffffffff && p + 8 <= end) {
+            localOffset = Number(cdv.getBigUint64(p, true));
+          }
+          break;
+        }
+        ep += 4 + len;
+      }
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (isMailImportPath(name)) {
+      entries.push({ name, method, encrypted: (flags & 1) !== 0, compSize, uncompSize, localOffset });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Opens one `.zip` entry as a streaming `ReadableStream<Uint8Array>` (stored or `deflate-raw`).
+ * @param {Blob & {name: string}} file
+ * @param {{name: string, method: number, encrypted: boolean, compSize: number, uncompSize: number, localOffset: number}} entry
+ */
+async function openZipEntryStream(file, entry) {
+  if (entry.encrypted) throw new Error(`${file.name} is password-protected — unzip it and pick the .mbox file.`);
+  if (entry.method !== 0 && entry.method !== 8) {
+    throw new Error(`${file.name} uses an unsupported compression method — unzip it and pick the .mbox file.`);
+  }
+  if (entry.localOffset < 0 || entry.localOffset + 30 > file.size) {
+    throw new Error(`Invalid zip entry header in ${file.name}.`);
+  }
+  const lv = new DataView(await file.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer());
+  if (lv.getUint32(0, true) !== 0x04034b50) throw new Error(`Invalid zip entry header in ${file.name}.`);
+  const dataStart = entry.localOffset + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
+  if (dataStart + entry.compSize > file.size) throw new Error(`Truncated zip entry in ${file.name}.`);
+  const raw = file.slice(dataStart, dataStart + entry.compSize).stream();
+  if (entry.method === 0) return raw;
+  try {
+    return raw.pipeThrough(new DecompressionStream("deflate-raw"));
+  } catch {
+    throw new Error(`This browser can't unzip ${file.name} — unzip it and pick the .mbox file.`);
+  }
+}
+
+/**
+ * Streams mail entries (`.mbox`, `.eml`, `*.mbox/mbox`) out of a `.tgz` / `.tar.gz` archive via
+ * `DecompressionStream("gzip")` + USTAR/PAX/GNU LongName tar parsing without loading entries into RAM.
+ * @param {Blob & {name: string}} file
+ * @param {(entry: {name: string, size: number, stream: ReadableStream<Uint8Array>}) => Promise<void>} onEntry
+ * @param {{signal?: AbortSignal, onCompressedBytes?: (delta: number) => void}} [opts]
+ */
+async function streamTarMailEntries(file, onEntry, opts = {}) {
+  const signal = opts.signal;
+  let gunzip;
+  try {
+    gunzip = new DecompressionStream("gzip");
+  } catch {
+    throw new Error(`This browser can't extract ${file.name} — extract it and pick the .mbox file.`);
+  }
+  const tarStream = blobByteStream(file, opts.onCompressedBytes, signal, 256 * 1024).pipeThrough(gunzip);
+  const reader = tarStream.getReader();
+  const dec = new TextDecoder();
+  /** @type {Uint8Array} */
+  let buf = new Uint8Array(0);
+  let pos = 0;
+
+  const fillBuf = async () => {
+    const { value, done } = await reader.read();
+    if (done || !value) return false;
+    buf = value;
+    pos = 0;
+    return true;
+  };
+  /** @param {number} n */
+  const readExact = async (n) => {
+    const out = new Uint8Array(n);
+    let got = 0;
+    while (got < n) {
+      if (signal?.aborted) return null;
+      if (pos >= buf.length && !(await fillBuf())) return got === 0 ? null : out.subarray(0, got);
+      const take = Math.min(n - got, buf.length - pos);
+      out.set(buf.subarray(pos, pos + take), got);
+      pos += take;
+      got += take;
+    }
+    return out;
+  };
+  /** @param {number} n */
+  const skip = async (n) => {
+    let left = n;
+    while (left > 0) {
+      if (signal?.aborted) return;
+      if (pos >= buf.length && !(await fillBuf())) return;
+      const take = Math.min(left, buf.length - pos);
+      pos += take;
+      left -= take;
+    }
+  };
+  /** @param {Uint8Array} b @param {number} start @param {number} len */
+  const tarStr = (b, start, len) => {
+    let end = start;
+    const lim = start + len;
+    while (end < lim && b[end] !== 0) end++;
+    return dec.decode(b.subarray(start, end));
+  };
+  /** @param {Uint8Array} hdr */
+  const tarSize = (hdr) => {
+    if (hdr[124] & 0x80) {
+      let n = hdr[124] & 0x7f;
+      for (let i = 125; i < 136; i++) n = n * 256 + hdr[i];
+      return n;
+    }
+    const s = tarStr(hdr, 124, 12).trim();
+    return s ? parseInt(s, 8) || 0 : 0;
+  };
+
+  let found = 0;
+  /** @type {string|null} */
+  let paxPath = null;
+  /** @type {number|null} */
+  let paxSize = null;
+  /** @type {string|null} */
+  let gnuName = null;
+
+  try {
+    while (!signal?.aborted) {
+      const hdr = await readExact(512);
+      if (!hdr || hdr.length < 512) break;
+      let zero = true;
+      for (let i = 0; i < 512; i++) {
+        if (hdr[i] !== 0) {
+          zero = false;
+          break;
+        }
+      }
+      if (zero) break;
+      const type = hdr[156];
+      const rawSize = tarSize(hdr);
+      const pad = (512 - (rawSize % 512)) % 512;
+
+      if (type === 0x78) {
+        const payload = rawSize > 0 && rawSize <= 1024 * 1024 ? await readExact(rawSize) : null;
+        if (!payload) await skip(rawSize);
+        else {
+          let off = 0;
+          while (off < payload.length) {
+            let sp = off;
+            while (sp < payload.length && payload[sp] !== 0x20) sp++;
+            const recLen = parseInt(dec.decode(payload.subarray(off, sp)), 10);
+            if (!recLen || off + recLen > payload.length) break;
+            const rec = dec.decode(payload.subarray(sp + 1, off + recLen - 1));
+            const eq = rec.indexOf("=");
+            if (eq > 0) {
+              const k = rec.slice(0, eq);
+              const v = rec.slice(eq + 1);
+              if (k === "path") paxPath = v;
+              else if (k === "size") {
+                const n = Number(v);
+                if (Number.isFinite(n) && n >= 0) paxSize = n;
+              }
+            }
+            off += recLen;
+          }
+        }
+        await skip(pad);
+        continue;
+      }
+      if (type === 0x4c) {
+        const payload = rawSize > 0 && rawSize <= 65536 ? await readExact(rawSize) : null;
+        if (!payload) await skip(rawSize);
+        else gnuName = tarStr(payload, 0, payload.length);
+        await skip(pad);
+        continue;
+      }
+
+      const name = tarStr(hdr, 0, 100);
+      const prefix = tarStr(hdr, 345, 155);
+      const entryPath = paxPath ?? gnuName ?? (prefix ? `${prefix}/${name}` : name);
+      const entrySize = paxSize ?? rawSize;
+      const entryPad = (512 - (entrySize % 512)) % 512;
+      paxPath = null;
+      paxSize = null;
+      gnuName = null;
+
+      if ((type === 0 || type === 0x30) && isMailImportPath(entryPath)) {
+        found++;
+        if (entrySize > 0) {
+          let remaining = entrySize;
+          const entryStream = new ReadableStream({
+            async pull(ctrl) {
+              if (remaining <= 0 || signal?.aborted) {
+                ctrl.close();
+                return;
+              }
+              if (pos >= buf.length && !(await fillBuf())) {
+                ctrl.close();
+                return;
+              }
+              const take = Math.min(remaining, buf.length - pos);
+              const chunk = buf.subarray(pos, pos + take);
+              pos += take;
+              remaining -= take;
+              ctrl.enqueue(chunk);
+              if (remaining <= 0) ctrl.close();
+            },
+          });
+          await onEntry({ name: entryPath, size: entrySize, stream: entryStream });
+          if (!signal?.aborted && remaining > 0) await skip(remaining);
+          if (!signal?.aborted) await skip(entryPad);
+        }
+      } else {
+        await skip(entrySize + entryPad);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return found;
+}
+
+/**
+ * Recursively walks dropped `FileSystemEntry` items (for Safari's auto-unzipped `Takeout` folders and Apple Mail
+ * `.mbox` bundles) or falls back to `DataTransfer.files`.
+ * @param {any[]} entries
+ * @param {File[]} rawFiles
+ * @returns {Promise<{files: {file: File, name: string}[], emptyDirs: string[]}>}
+ */
+async function collectDroppedEntries(entries, rawFiles) {
+  const hasDir = entries.some((e) => e?.isDirectory);
+  if (!hasDir && rawFiles.length) {
+    return { files: rawFiles.map((file) => ({ file, name: file.name })), emptyDirs: [] };
+  }
+  if (!entries.length) return { files: [], emptyDirs: [] };
+
+  /** @param {any} entry @returns {Promise<File>} */
+  const readFileEntry = (entry) => new Promise((res, rej) => entry.file(res, rej));
+  /** @param {any} dir @returns {Promise<any[]>} */
+  const readDirChildren = async (dir) => {
+    const reader = dir.createReader();
+    /** @type {any[]} */
+    const all = [];
+    while (true) {
+      /** @type {any[]} */
+      const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+      if (!batch || !batch.length) break;
+      all.push(...batch);
+    }
+    return all;
+  };
+
+  /** @type {{file: File, name: string}[]} */
+  const out = [];
+  /** @type {string[]} */
+  const emptyDirs = [];
+
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (entry.isFile) {
+      const file = await readFileEntry(entry);
+      out.push({ file, name: file.name || entry.name });
+      continue;
+    }
+    if (!entry.isDirectory) continue;
+    /** @type {{file: File, name: string}[]} */
+    const dirMail = [];
+    /** @type {{file: File, name: string}[]} */
+    const dirArchives = [];
+    /** @param {any} dir @param {string} prefix */
+    const walk = async (dir, prefix) => {
+      for (const child of await readDirChildren(dir)) {
+        if (!child || child.name === "__MACOSX" || child.name.startsWith("._")) continue;
+        const rel = prefix ? `${prefix}/${child.name}` : child.name;
+        if (child.isDirectory) {
+          await walk(child, rel);
+        } else if (child.isFile) {
+          if (isMailImportPath(rel)) {
+            dirMail.push({ file: await readFileEntry(child), name: rel });
+          } else if (isZipName(child.name) || isTgzName(child.name)) {
+            dirArchives.push({ file: await readFileEntry(child), name: rel });
+          }
+        }
+      }
+    };
+    await walk(entry, entry.name);
+    if (dirMail.length) out.push(...dirMail);
+    else if (dirArchives.length) out.push(...dirArchives);
+    else emptyDirs.push(entry.name);
+  }
+  return { files: out, emptyDirs };
+}
 
 /** Checks whether raw line bytes are an RFC 4155 `From <addr|-> <date>` mbox separator. @param {Uint8Array} line */
 function isMboxFromSeparator(line) {
@@ -2948,27 +3374,67 @@ function concatUint8(parts, total) {
 }
 
 /**
- * Streams RFC 4155 / mboxrd messages (or a single `.eml` file) from a `File`/`Blob` in bounded slices,
- * applying mboxrd `^>+From ` unescaping and enforcing `maxBytes` per message without loading the file into RAM.
- * @param {Blob & {name?: string}} file
- * @param {(item: {index: number, bytes?: Uint8Array, tooLarge?: boolean, size?: number}) => Promise<void>} onItem
- * @param {{chunkBytes?: number, maxBytes?: number, signal?: AbortSignal}} [opts]
+ * Streams RFC 4155 / mboxrd messages (or a single `.eml` file) from a `Blob`/`File` or `ReadableStream<Uint8Array>`
+ * in bounded slices, applying mboxrd `^>+From ` unescaping and enforcing `maxBytes` per message without loading
+ * the input into RAM.
+ * @param {(Blob & {name?: string}) | ReadableStream<Uint8Array>} source
+ * @param {(item: {index: number, bytes?: Uint8Array, tooLarge?: boolean, size?: number, rawBytes?: number}) => Promise<void>} onItem
+ * @param {{chunkBytes?: number, maxBytes?: number, signal?: AbortSignal, name?: string, size?: number, onProgress?: (bytesRead: number, totalBytes: number) => void}} [opts]
  */
-async function streamMboxMessages(file, onItem, opts = {}) {
+async function streamMboxMessages(source, onItem, opts = {}) {
   const chunkBytes = opts.chunkBytes ?? IMPORT_CHUNK_BYTES;
   const maxBytes = opts.maxBytes ?? IMPORT_MAX_MSG_BYTES;
   const signal = opts.signal;
-  const forceEml = /\.eml$/i.test(file.name ?? "");
+  const isStream = typeof (/** @type {any} */ (source)?.getReader) === "function";
+  const blob = isStream ? null : /** @type {Blob & {name?: string}} */ (source);
+  const name = opts.name ?? blob?.name ?? "";
+  const totalBytes = opts.size ?? blob?.size ?? 0;
+  const forceEml = /\.eml$/i.test(name);
 
   if (forceEml) {
     if (signal?.aborted) return;
-    if (file.size === 0) return;
-    if (file.size > maxBytes) {
-      await onItem({ index: 1, tooLarge: true, size: file.size });
+    if (blob) {
+      if (blob.size === 0) return;
+      if (blob.size > maxBytes) {
+        opts.onProgress?.(blob.size, totalBytes || blob.size);
+        await onItem({ index: 1, tooLarge: true, size: blob.size, rawBytes: blob.size });
+        return;
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      opts.onProgress?.(blob.size, totalBytes || blob.size);
+      await onItem({ index: 1, bytes, rawBytes: blob.size });
       return;
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    await onItem({ index: 1, bytes });
+    const reader = /** @type {ReadableStream<Uint8Array>} */ (source).getReader();
+    /** @type {Uint8Array[]} */
+    let chunks = [];
+    let read = 0;
+    let oversized = false;
+    try {
+      while (true) {
+        if (signal?.aborted) return;
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        read += value.byteLength;
+        if (!oversized) {
+          if (read > maxBytes) {
+            oversized = true;
+            chunks = [];
+            break;
+          }
+          chunks.push(value);
+        }
+        opts.onProgress?.(read, totalBytes);
+      }
+    } finally {
+      if (signal?.aborted || oversized) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    if (signal?.aborted || read === 0) return;
+    opts.onProgress?.(totalBytes || read, totalBytes || read);
+    if (oversized) await onItem({ index: 1, tooLarge: true, size: totalBytes || read, rawBytes: totalBytes || read });
+    else await onItem({ index: 1, bytes: concatUint8(chunks, read), rawBytes: read });
     return;
   }
 
@@ -2983,6 +3449,15 @@ async function streamMboxMessages(file, onItem, opts = {}) {
   let msgBytes = 0;
   let oversized = false;
   let index = 1;
+  let streamBytes = 0;
+  let msgStartBytes = 0;
+  let lastReported = -1;
+
+  const reportProgress = () => {
+    if (!opts.onProgress || streamBytes === lastReported) return;
+    lastReported = streamBytes;
+    opts.onProgress(streamBytes, totalBytes);
+  };
 
   /** @param {Uint8Array} b */
   const pushBytes = (b) => {
@@ -2996,25 +3471,30 @@ async function streamMboxMessages(file, onItem, opts = {}) {
     parts.push(b);
   };
 
-  const flushMessage = async () => {
+  /** @param {number} endBytes */
+  const flushMessage = async (endBytes) => {
     if (!inMessage) return;
     const curIndex = index++;
     const wasOversized = oversized;
     const curSize = msgBytes;
+    const curRawBytes = Math.max(0, endBytes - msgStartBytes);
+    msgStartBytes = endBytes;
     const curParts = parts;
     parts = [];
     msgBytes = 0;
     oversized = false;
     pendingBlank = null;
+    reportProgress();
     if (wasOversized) {
-      await onItem({ index: curIndex, tooLarge: true, size: curSize });
+      await onItem({ index: curIndex, tooLarge: true, size: curSize, rawBytes: curRawBytes });
     } else if (curSize > 0) {
-      await onItem({ index: curIndex, bytes: concatUint8(curParts, curSize) });
+      await onItem({ index: curIndex, bytes: concatUint8(curParts, curSize), rawBytes: curRawBytes });
     }
   };
 
   /** @param {Uint8Array} rawLine */
   const handleLine = async (rawLine) => {
+    const lineStart = streamBytes;
     let line = rawLine;
     if (!startedFile) {
       startedFile = true;
@@ -3024,13 +3504,16 @@ async function streamMboxMessages(file, onItem, opts = {}) {
     }
     const isBlank = (line.length === 1 && line[0] === 0x0a) || (line.length === 2 && line[0] === 0x0d && line[1] === 0x0a);
     if (atBoundary && (!inMessage || isMboxMode) && isMboxFromSeparator(line)) {
-      if (inMessage) await flushMessage();
+      if (inMessage) await flushMessage(lineStart);
+      else msgStartBytes = lineStart;
+      streamBytes += rawLine.byteLength;
       inMessage = true;
       isMboxMode = true;
       atBoundary = false;
       pendingBlank = null;
       return;
     }
+    streamBytes += rawLine.byteLength;
     if (!inMessage) {
       if (isBlank || line.length === 0) return;
       // First non-blank line is not an mbox `From ` separator: treat as a single raw `.eml`.
@@ -3058,10 +3541,8 @@ async function streamMboxMessages(file, onItem, opts = {}) {
   let carry = new Uint8Array(0);
   let carryOversized = false;
 
-  for (let offset = 0; offset < file.size; offset += chunkBytes) {
-    if (signal?.aborted) return;
-    const end = Math.min(file.size, offset + chunkBytes);
-    const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+  /** @param {Uint8Array} chunk */
+  const processChunk = async (chunk) => {
     let start = 0;
     for (let i = 0; i < chunk.length; i++) {
       if (chunk[i] !== 0x0a) continue;
@@ -3069,6 +3550,7 @@ async function streamMboxMessages(file, onItem, opts = {}) {
       start = i + 1;
       if (carryOversized) {
         msgBytes += seg.byteLength;
+        streamBytes += seg.byteLength;
         oversized = true;
         parts = [];
         carryOversized = false;
@@ -3087,10 +3569,12 @@ async function streamMboxMessages(file, onItem, opts = {}) {
       const tail = chunk.slice(start);
       if (carryOversized) {
         msgBytes += tail.byteLength;
+        streamBytes += tail.byteLength;
       } else if (carry.length + tail.length > maxBytes) {
         oversized = true;
         parts = [];
         msgBytes += carry.length + tail.length;
+        streamBytes += carry.length + tail.length;
         carry = new Uint8Array(0);
         carryOversized = true;
         inMessage = true;
@@ -3101,6 +3585,30 @@ async function streamMboxMessages(file, onItem, opts = {}) {
         carry = tail;
       }
     }
+    reportProgress();
+  };
+
+  if (blob) {
+    for (let offset = 0; offset < blob.size; offset += chunkBytes) {
+      if (signal?.aborted) return;
+      const end = Math.min(blob.size, offset + chunkBytes);
+      const chunk = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+      await processChunk(chunk);
+    }
+  } else {
+    const reader = /** @type {ReadableStream<Uint8Array>} */ (source).getReader();
+    try {
+      while (true) {
+        if (signal?.aborted) break;
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        await processChunk(value);
+      }
+    } finally {
+      if (signal?.aborted) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
   if (signal?.aborted) return;
   if (carryOversized) {
@@ -3109,7 +3617,7 @@ async function streamMboxMessages(file, onItem, opts = {}) {
   } else if (carry.length > 0) {
     await handleLine(carry);
   }
-  if (!signal?.aborted) await flushMessage();
+  if (!signal?.aborted) await flushMessage(streamBytes);
 }
 
 /**
@@ -3155,93 +3663,209 @@ async function postImportMessage(query, bytes, signal) {
 
 function importDialog() {
   closeMenus();
-  /** @type {File[]} */
+  document.body.classList.remove("drawer");
+  /** @type {{file: File, name: string}[]} */
   let files = [];
   /** @type {AbortController|null} */
   let controller = null;
   let running = false;
   let finished = false;
-  const counts = { imported: 0, duplicates: 0, skipped: 0, failed: 0 };
+  let guardOn = false;
+  let dragDepth = 0;
+  /** @type {"inbox"|"archive"} */
+  let targetView = "inbox";
+  const counts = { imported: 0, duplicates: 0, skipped: 0, failed: 0, inbox: 0, archive: 0 };
   /** @type {string[]} */
   const errors = [];
 
+  /** @param {BeforeUnloadEvent} e */
+  const onBeforeUnload = (e) => {
+    e.preventDefault();
+    e.returnValue = "";
+  };
+  const setUnloadGuard = (/** @type {boolean} */ on) => {
+    if (on === guardOn) return;
+    guardOn = on;
+    if (on) window.addEventListener("beforeunload", onBeforeUnload);
+    else window.removeEventListener("beforeunload", onBeforeUnload);
+  };
+
+  /** @param {{file: File, name: string}[]} picked */
+  const acceptFiles = (picked) => {
+    if (!picked.length || running) return;
+    files = picked;
+    finished = false;
+    updateControls();
+    if (!optsDetails.open) void runImport();
+  };
+
   const fileInput = h("input", {
     type: "file",
-    accept: ".mbox,.eml",
+    accept: ".zip,.tgz,.tar.gz,.gz,.mbox,.eml",
     multiple: true,
     hidden: true,
     onchange: (/** @type {any} */ e) => {
-      files = [...(e.target.files ?? [])];
-      updateControls();
+      const picked = [...(e.target.files ?? [])].map((/** @type {File} */ file) => ({ file, name: file.name }));
+      e.target.value = "";
+      acceptFiles(picked);
     },
   });
-  const filesLabel = h("span", { class: "imp-files" }, "No file selected");
-  const pickBtn = h("button", { type: "button", class: "tool", onclick: () => fileInput.click() }, icon("upload"), "Choose files");
+  const filesLabel = h("strong", { class: "imp-files" }, "Drop the downloaded file or Takeout folder here");
+  const hintLabel = h("span", { class: "imp-hint" }, "or click to browse · ", h("span", { class: "imp-exts" }, ".zip, .tgz, .mbox, .eml"));
+  const pickBox = h(
+    "div",
+    {
+      class: "imp-pick",
+      role: "button",
+      tabindex: "0",
+      onclick: () => !running && fileInput.click(),
+      onkeydown: (/** @type {KeyboardEvent} */ e) => {
+        if ((e.key === "Enter" || e.key === " ") && !running) {
+          e.preventDefault();
+          fileInput.click();
+        }
+      },
+      ondragenter: (/** @type {DragEvent} */ e) => {
+        e.preventDefault();
+        if (running) return;
+        dragDepth++;
+        pickBox.classList.add("drag");
+      },
+      ondragover: (/** @type {DragEvent} */ e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = running ? "none" : "copy";
+      },
+      ondragleave: (/** @type {DragEvent} */ e) => {
+        e.preventDefault();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) pickBox.classList.remove("drag");
+      },
+      ondrop: (/** @type {DragEvent} */ e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        pickBox.classList.remove("drag");
+        if (running) return;
+        const dt = e.dataTransfer;
+        /** @type {any[]} */
+        const entries = [];
+        if (dt?.items?.length) {
+          for (const item of [...dt.items]) {
+            const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+            if (entry) entries.push(entry);
+          }
+        }
+        const rawFiles = dt?.files?.length ? [...dt.files] : [];
+        if (!entries.length && !rawFiles.length) return;
+        const hasDir = entries.some((en) => en?.isDirectory);
+        if (hasDir) {
+          filesLabel.textContent = "Reading folder…";
+          hintLabel.hidden = true;
+        }
+        void collectDroppedEntries(entries, rawFiles)
+          .then(({ files: found, emptyDirs }) => {
+            if (found.length) {
+              acceptFiles(found);
+            } else if (emptyDirs.length) {
+              showStandaloneError(`No mail (.mbox or .eml) found inside ${emptyDirs[0]}.`);
+            } else {
+              updateControls();
+            }
+          })
+          .catch((err) => showStandaloneError(err?.message || "Could not read dropped folder."));
+      },
+    },
+    icon("upload"),
+    filesLabel,
+    hintLabel,
+  );
+
   const folderSel = h(
     "select",
     { id: "imp-folder", "aria-label": "Destination folder", value: "auto" },
-    h("option", { value: "auto", selected: true }, "Auto (preserve Inbox / Archive)"),
+    h("option", { value: "auto", selected: true }, "Auto (Inbox / Archive)"),
     h("option", { value: "archive" }, "Archive"),
     h("option", { value: "inbox" }, "Inbox"),
   );
   const spamCheck = h("input", { type: "checkbox" });
   const trashCheck = h("input", { type: "checkbox" });
-  const statusEl = h("div", { class: "imp-status" });
-  const numImported = h("strong", null, "0");
-  const numDup = h("strong", null, "0");
-  const numSkip = h("strong", null, "0");
-  const numFail = h("strong", null, "0");
-  const failStat = h("div", { class: "imp-stat" }, numFail, h("span", null, "Failed"));
-  const errList = h("ul", { class: "imp-errors", hidden: true });
-  const progressEl = h(
-    "div",
-    { class: "imp-progress", hidden: true },
-    statusEl,
+  const optsDetails = h(
+    "details",
+    { class: "imp-opts", ontoggle: () => updateControls() },
+    h("summary", null, "Options"),
     h(
       "div",
-      { class: "imp-stats" },
-      h("div", { class: "imp-stat" }, numImported, h("span", null, "Imported")),
-      h("div", { class: "imp-stat" }, numDup, h("span", null, "Duplicates")),
-      h("div", { class: "imp-stat" }, numSkip, h("span", null, "Skipped")),
-      failStat,
+      { class: "imp-opts-body" },
+      h("div", { class: "imp-row" }, h("label", { for: "imp-folder" }, "Folder"), folderSel),
+      h(
+        "div",
+        { class: "imp-checks" },
+        h("label", null, spamCheck, "Include Spam"),
+        h("label", null, trashCheck, "Include Trash"),
+      ),
     ),
-    errList,
   );
+
+  const progressBar = h("progress", { class: "imp-bar", max: "100", value: "0" });
+  const statusEl = h("div", { class: "imp-status" });
+  const summaryEl = h("div", { class: "imp-summary", hidden: true });
+  const errList = h("ul", { class: "imp-errors", hidden: true });
+  const progressEl = h("div", { class: "imp-progress", hidden: true }, progressBar, statusEl, summaryEl, errList);
+
   const cancelBtn = h("button", { type: "button", class: "tool", onclick: () => handleCancel() }, "Cancel");
-  const startBtn = h("button", { type: "button", class: "send", disabled: true, onclick: () => runImport() }, "Import");
+  const startBtn = h("button", { type: "button", class: "send", hidden: true, disabled: true, onclick: () => void runImport() }, "Import");
+  const viewBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "send",
+      hidden: true,
+      onclick: () => {
+        const dest = targetView;
+        close();
+        if (S.view !== dest) go(dest);
+      },
+    },
+    "View mail",
+  );
   const closeBtn = h("button", { type: "button", class: "tool", onclick: () => handleClose(), title: "Close (Esc)", "aria-label": "Close" }, icon("x"));
 
-  const updateProgress = (/** @type {string} */ statusText) => {
-    statusEl.textContent = statusText;
-    numImported.textContent = String(counts.imported);
-    numDup.textContent = String(counts.duplicates);
-    numSkip.textContent = String(counts.skipped);
-    numFail.textContent = String(counts.failed);
-    failStat.classList.toggle("bad", counts.failed > 0);
-    if (errors.length) {
-      errList.hidden = false;
-      fill(errList, errors.map((msg) => h("li", null, msg)));
-    }
+  const showStandaloneError = (/** @type {string} */ msg) => {
+    progressEl.hidden = false;
+    progressBar.hidden = true;
+    statusEl.textContent = msg;
+    statusEl.classList.add("bad");
+    summaryEl.hidden = true;
+    errList.hidden = true;
+    finished = true;
+    updateControls();
   };
 
   const updateControls = () => {
-    if (!files.length) filesLabel.textContent = "No file selected";
-    else if (files.length === 1) filesLabel.textContent = `${files[0].name} · ${size(files[0].size)}`;
-    else {
-      const totalBytes = files.reduce((n, f) => n + f.size, 0);
+    if (!files.length) {
+      filesLabel.textContent = "Drop the downloaded file or Takeout folder here";
+      hintLabel.hidden = false;
+    } else if (files.length === 1) {
+      filesLabel.textContent = `${files[0].name} · ${size(files[0].file.size)}`;
+      hintLabel.hidden = true;
+    } else {
+      const totalBytes = files.reduce((n, f) => n + f.file.size, 0);
       filesLabel.textContent = `${files.length} files · ${size(totalBytes)}`;
+      hintLabel.hidden = true;
     }
-    pickBtn.disabled = running;
+    pickBox.classList.toggle("busy", running);
+    pickBox.setAttribute("aria-disabled", running ? "true" : "false");
     folderSel.disabled = running;
     spamCheck.disabled = running;
     trashCheck.disabled = running;
-    startBtn.hidden = running || finished;
+    startBtn.hidden = running || finished || (!optsDetails.open && !files.length);
     startBtn.disabled = running || !files.length;
+    viewBtn.hidden = !finished || counts.imported === 0;
     cancelBtn.textContent = finished ? "Done" : "Cancel";
   };
 
   const close = () => {
     controller?.abort();
+    setUnloadGuard(false);
     activeImportAbort = null;
     scrim.remove();
   };
@@ -3269,87 +3893,253 @@ function importDialog() {
     if (running || !files.length) return;
     running = true;
     finished = false;
-    counts.imported = counts.duplicates = counts.skipped = counts.failed = 0;
+    counts.imported = counts.duplicates = counts.skipped = counts.failed = counts.inbox = counts.archive = 0;
     errors.length = 0;
     errList.hidden = true;
+    summaryEl.hidden = true;
+    statusEl.classList.remove("bad");
     progressEl.hidden = false;
+    progressBar.hidden = false;
+    progressBar.value = 0;
     controller = new AbortController();
-    activeImportAbort = () => controller?.abort();
+    activeImportAbort = () => {
+      controller?.abort();
+      setUnloadGuard(false);
+    };
+    setUnloadGuard(true);
     const signal = controller.signal;
     updateControls();
-    updateProgress("Importing…");
 
     const params = new URLSearchParams({ folder: folderSel.value || "auto" });
     if (spamCheck.checked) params.set("include_spam", "1");
     if (trashCheck.checked) params.set("include_trash", "1");
     const query = params.toString();
 
-    /** @type {Set<Promise<void>>} */
-    const inflight = new Set();
+    let totalBytes = 0;
+    let doneBytes = 0;
     let fatalError = "";
+    let fileErrors = 0;
     const totalDone = () => counts.imported + counts.duplicates + counts.skipped + counts.failed;
 
+    const renderRunning = () => {
+      if (signal.aborted) return;
+      const pct = totalBytes > 0 ? Math.min(99, Math.floor((doneBytes / totalBytes) * 100)) : 0;
+      progressBar.value = pct;
+      const n = totalDone();
+      const countPart = n > 0 ? ` (${numFmt.format(n)} ${n === 1 ? "email" : "emails"})` : "";
+      statusEl.textContent = `Importing… ${pct}%${countPart} · Keep this tab open`;
+    };
+
+    statusEl.textContent = "Preparing… · Keep this tab open";
+
+    /** @type {Set<Promise<void>>} */
+    const inflight = new Set();
+
+    /**
+     * Queues one parsed message for upload with bounded concurrency.
+     * @param {string} label
+     * @param {{index: number, bytes?: Uint8Array, tooLarge?: boolean, size?: number, rawBytes?: number}} item
+     * @param {boolean} trackItemBytes
+     */
+    const enqueueItem = async (label, item, trackItemBytes) => {
+      if (signal.aborted) return;
+      const itemBytes = trackItemBytes ? (item.rawBytes ?? 0) : 0;
+      if (item.tooLarge) {
+        doneBytes += itemBytes;
+        recordError(`${label} #${item.index}: larger than 25 MB`);
+        renderRunning();
+        return;
+      }
+      if (!item.bytes) {
+        doneBytes += itemBytes;
+        return;
+      }
+      while (inflight.size >= IMPORT_CONCURRENCY) {
+        await Promise.race(inflight);
+        if (signal.aborted) return;
+      }
+      const bytes = item.bytes;
+      const job = postImportMessage(query, bytes, signal)
+        .then((res) => {
+          if (res.status === "imported") {
+            counts.imported++;
+            if (res.folder === "inbox") counts.inbox++;
+            else if (res.folder === "archive") counts.archive++;
+            else if (folderSel.value === "archive") counts.archive++;
+            else counts.inbox++;
+          } else if (res.status === "duplicate") counts.duplicates++;
+          else if (res.status === "skipped") counts.skipped++;
+          else {
+            counts.imported++;
+            if (folderSel.value === "archive") counts.archive++;
+            else counts.inbox++;
+          }
+        })
+        .catch((err) => {
+          if (signal.aborted) return;
+          if (err?.status === 401 || (err?.status === 400 && /demo/i.test(err.message))) {
+            fatalError = err.message;
+            controller?.abort();
+            return;
+          }
+          recordError(`${label} #${item.index}: ${err?.message || "import failed"}`);
+        })
+        .finally(() => {
+          inflight.delete(job);
+          doneBytes += itemBytes;
+          renderRunning();
+        });
+      inflight.add(job);
+    };
+
     try {
-      for (const file of files) {
+      /** @type {({kind: "blob", file: File, name: string, size: number} | {kind: "zip", file: File, name: string, entry: any, size: number} | {kind: "tgz", file: File, name: string, size: number})[]} */
+      const tasks = [];
+      for (const item of files) {
         if (signal.aborted) break;
-        await streamMboxMessages(
-          file,
-          async (item) => {
-            if (signal.aborted) return;
-            if (item.tooLarge) {
-              recordError(`${file.name} #${item.index}: larger than 25 MB`);
-              updateProgress(`Importing… ${totalDone()} processed`);
-              return;
+        if (isZipName(item.name)) {
+          try {
+            const entries = await readZipMailEntries(item.file);
+            if (!entries.length) {
+              fileErrors++;
+              recordError(`No mail (.mbox or .eml) found inside ${item.name}.`);
+              continue;
             }
-            if (!item.bytes) return;
-            while (inflight.size >= IMPORT_CONCURRENCY) {
-              await Promise.race(inflight);
-              if (signal.aborted) return;
+            for (const entry of entries) {
+              tasks.push({ kind: "zip", file: item.file, name: entry.name, entry, size: entry.uncompSize || entry.compSize });
             }
-            const bytes = item.bytes;
-            const job = postImportMessage(query, bytes, signal)
-              .then((res) => {
-                if (res.status === "imported") counts.imported++;
-                else if (res.status === "duplicate") counts.duplicates++;
-                else if (res.status === "skipped") counts.skipped++;
-                else counts.imported++;
-              })
-              .catch((err) => {
-                if (signal.aborted) return;
-                if (err?.status === 401 || err?.status === 403 || err?.status === 404 || err?.status === 400) {
-                  // Fatal endpoint error (e.g. session expired or demo): abort remaining messages cleanly.
-                  if (err?.status === 401 || (err?.status === 400 && /demo/i.test(err.message))) {
-                    fatalError = err.message;
-                    controller?.abort();
-                  }
-                }
-                recordError(`${file.name} #${item.index}: ${err?.message || "import failed"}`);
-              })
-              .finally(() => {
-                inflight.delete(job);
-                if (!signal.aborted) updateProgress(`Importing… ${totalDone()} processed`);
-              });
-            inflight.add(job);
-          },
-          { signal },
-        );
+          } catch (err) {
+            fileErrors++;
+            recordError(err?.message || `Could not read ${item.name}.`);
+          }
+        } else if (isTgzName(item.name)) {
+          tasks.push({ kind: "tgz", file: item.file, name: item.name, size: item.file.size });
+        } else {
+          tasks.push({ kind: "blob", file: item.file, name: item.name, size: item.file.size });
+        }
+      }
+
+      totalBytes = tasks.reduce((sum, t) => sum + t.size, 0);
+      renderRunning();
+
+      let completedBase = 0;
+      for (const task of tasks) {
+        if (signal.aborted) break;
+        try {
+          if (task.kind === "zip") {
+            const stream = await openZipEntryStream(task.file, task.entry);
+            await streamMboxMessages(stream, (it) => enqueueItem(task.name, it, true), {
+              name: task.name,
+              size: task.size,
+              signal,
+            });
+          } else if (task.kind === "tgz") {
+            const found = await streamTarMailEntries(
+              task.file,
+              async (entry) => {
+                await streamMboxMessages(entry.stream, (it) => enqueueItem(entry.name, it, false), {
+                  name: entry.name,
+                  size: entry.size,
+                  signal,
+                });
+              },
+              {
+                signal,
+                onCompressedBytes: (delta) => {
+                  doneBytes += delta;
+                  renderRunning();
+                },
+              },
+            );
+            if (!signal.aborted && found === 0) {
+              fileErrors++;
+              recordError(`No mail (.mbox or .eml) found inside ${task.name}.`);
+            }
+          } else {
+            await streamMboxMessages(task.file, (it) => enqueueItem(task.name, it, true), {
+              name: task.name,
+              size: task.size,
+              signal,
+            });
+          }
+        } catch (err) {
+          if (!signal.aborted) {
+            fileErrors++;
+            recordError(err?.message || `Could not read ${task.name}.`);
+          }
+        }
+        await Promise.allSettled([...inflight]);
+        completedBase += task.size;
+        if (doneBytes < completedBase) doneBytes = completedBase;
+        renderRunning();
       }
       await Promise.allSettled([...inflight]);
-    } catch (err) {
-      if (!signal.aborted) recordError(err?.message || "Could not read file");
+    } finally {
+      setUnloadGuard(false);
+      running = false;
+      finished = true;
+      activeImportAbort = null;
     }
 
-    running = false;
-    finished = true;
-    activeImportAbort = null;
-    const finalMsg = fatalError
-      ? fatalError
-      : signal.aborted
-        ? `Import cancelled (${totalDone()} processed).`
-        : totalDone() === 0
-          ? "No messages found in selected files."
-          : `Import complete (${totalDone()} processed).`;
-    updateProgress(finalMsg);
+    targetView = counts.inbox > 0 ? "inbox" : counts.archive > 0 ? "archive" : folderSel.value === "archive" ? "archive" : "inbox";
+    progressBar.value = 100;
+    progressBar.hidden = true;
+
+    /** @type {string[]} */
+    const extras = [];
+    if (counts.duplicates > 0) {
+      extras.push(`${numFmt.format(counts.duplicates)} ${counts.duplicates === 1 ? "duplicate" : "duplicates"} skipped`);
+    }
+    if (counts.skipped > 0) extras.push(`${numFmt.format(counts.skipped)} spam/trash skipped`);
+    if (counts.failed > 0 && counts.imported > 0) extras.push(`${numFmt.format(counts.failed)} failed`);
+
+    let isBad = false;
+    let showErrList = errors.length > 0;
+    if (fatalError) {
+      statusEl.textContent = fatalError;
+      isBad = true;
+      showErrList = false;
+    } else if (signal.aborted) {
+      statusEl.textContent =
+        counts.imported > 0
+          ? `Import cancelled · ${numFmt.format(counts.imported)} ${counts.imported === 1 ? "email" : "emails"} imported`
+          : "Import cancelled";
+    } else if (counts.imported > 0) {
+      statusEl.textContent = `Imported ${numFmt.format(counts.imported)} ${counts.imported === 1 ? "email" : "emails"}`;
+    } else if (counts.duplicates > 0 && counts.failed === 0) {
+      statusEl.textContent =
+        files.length === 1
+          ? "All emails in this file are already in Cloudmail"
+          : "All emails in these files are already in Cloudmail";
+      // Already explained in the headline; only show spam/trash extras if present.
+      extras.splice(0, extras.length, ...(counts.skipped > 0 ? [`${numFmt.format(counts.skipped)} spam/trash skipped`] : []));
+    } else if (counts.skipped > 0 && counts.failed === 0) {
+      statusEl.textContent = "No new mail imported";
+    } else if (errors.length === 1 && fileErrors === 1 && counts.failed === 1) {
+      statusEl.textContent = errors[0];
+      isBad = true;
+      showErrList = false;
+    } else if (counts.failed > 0) {
+      statusEl.textContent = "Import failed";
+      isBad = true;
+    } else {
+      statusEl.textContent = files.length === 1 ? "No emails found in the selected file." : "No emails found in the selected files.";
+    }
+
+    statusEl.classList.toggle("bad", isBad);
+    if (extras.length && !fatalError) {
+      summaryEl.textContent = extras.join(" · ");
+      summaryEl.hidden = false;
+    } else {
+      summaryEl.hidden = true;
+    }
+    if (showErrList) {
+      errList.hidden = false;
+      fill(errList, errors.map((msg) => h("li", null, msg)));
+    } else {
+      errList.hidden = true;
+    }
+
     updateControls();
     if (counts.imported > 0) {
       clearThreadCache();
@@ -3372,25 +4162,25 @@ function importDialog() {
         },
       },
       h("div", { class: "dialog-head" }, h("h3", null, "Import mail"), closeBtn),
-      h("p", { class: "imp-note" }, "Choose .mbox (Google Takeout, Apple Mail, Thunderbird) or .eml files."),
-      h("div", { class: "imp-drop" }, fileInput, pickBtn, filesLabel),
       h(
         "div",
-        { class: "imp-opts" },
-        h("div", { class: "imp-row" }, h("label", { for: "imp-folder" }, "Folder"), folderSel),
+        { class: "imp-step" },
         h(
-          "div",
-          { class: "imp-checks" },
-          h("label", null, spamCheck, "Include Spam"),
-          h("label", null, trashCheck, "Include Trash"),
+          "a",
+          { class: "imp-gmail", href: GMAIL_TAKEOUT_URL, target: "_blank", rel: "noopener noreferrer" },
+          "Export from Gmail →",
         ),
+        h("p", { class: "imp-note" }, "Only Mail is pre-selected. Click Next step → Create export, then download."),
       ),
+      fileInput,
+      pickBox,
+      optsDetails,
       progressEl,
-      h("div", { class: "dialog-foot" }, h("span", { class: "grow" }), cancelBtn, startBtn),
+      h("div", { class: "dialog-foot" }, h("span", { class: "grow" }), cancelBtn, startBtn, viewBtn),
     ),
   );
   document.body.append(scrim);
-  pickBtn.focus();
+  pickBox.focus();
 }
 
 /** Ends this browser's session (the Worker forgets it), then shows the sign-in page. */

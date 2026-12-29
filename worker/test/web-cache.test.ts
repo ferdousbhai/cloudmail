@@ -231,9 +231,13 @@ class FakeElement extends FakeNode {
     this.className = "";
     this.classList = new FakeClassList(this);
     this.hidden = false;
+    this.open = false;
     this.value = "";
     this.style = /** @type {Record<string, string>} */ ({});
     this.contentDocument = { documentElement: { scrollHeight: 120 } };
+  }
+  click() {
+    for (const fn of this.listeners.click ?? []) fn({});
   }
   get children() {
     return this.childNodes.filter((c) => c instanceof FakeElement);
@@ -321,6 +325,7 @@ class FakeElement extends FakeNode {
     for (const p of parts) {
       if (!p) continue;
       if (p.startsWith(".")) classes.push(p.slice(1));
+      else if (p.startsWith("#")) attrs.push(["id", p.slice(1)]);
       else if (p.startsWith("[")) {
         const m = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
         if (m) attrs.push([m[1], m[2] ?? ""]);
@@ -640,6 +645,7 @@ function bootAppTab(opts: {
     send() {}
     close() {}
   }
+  const winListeners: Record<string, ((e?: any) => void)[]> = {};
   const sandbox: any = {
     window: null,
     document: {
@@ -675,7 +681,13 @@ function bootAppTab(opts: {
     WebSocket: FakeWebSocket,
     CSS: { escape: (s: string) => s },
     matchMedia: () => ({ matches: false }),
-    addEventListener: () => {},
+    addEventListener: (type: string, fn: (e?: any) => void) => (winListeners[type] ??= []).push(fn),
+    removeEventListener: (type: string, fn: (e?: any) => void) => {
+      const list = winListeners[type];
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
     setInterval: () => 1,
     clearInterval: () => {},
     setTimeout,
@@ -696,18 +708,26 @@ function bootAppTab(opts: {
     String,
     RegExp,
     Error,
+    BigInt,
     AbortController,
     Uint8Array,
+    DataView,
+    TextDecoder,
+    TextEncoder,
+    Blob,
+    ReadableStream,
+    DecompressionStream,
+    CompressionStream,
     confirm: () => true,
     ...(opts.extraGlobals ?? {}),
   };
   sandbox.window = sandbox;
   const ctx = vm.createContext(sandbox);
   vm.runInContext(
-    `${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, togglePush, passkeysDialog, importDialog, streamMboxMessages, isMboxFromSeparator, unescapeMboxrdLine, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`,
+    `${APP_JS}\n;globalThis.__test = { S, els, go, openThread, act, signOut, signedOut, togglePush, passkeysDialog, importDialog, streamMboxMessages, isMboxFromSeparator, unescapeMboxrdLine, isMailImportPath, readZipMailEntries, openZipEntryStream, streamTarMailEntries, collectDroppedEntries, threadCache, threadPanes, loadList, save, closeCompose, C: () => C };`,
     ctx,
   );
-  return { api: sandbox.__test, assigned, body };
+  return { api: sandbox.__test, assigned, body, winListeners };
 }
 
 test("PWA IndexedDB stale-while-revalidate hydrates cold boot/views/threads at 0ms and wipes on account switch or sign-out", async () => {
@@ -1509,7 +1529,7 @@ test("PWA streaming .mbox splitter handles chunk boundaries, CRLF/LF, mboxrd >Fr
       return respond({ ok: true });
     },
   });
-  await flush();
+  for (let i = 0; i < 4; i++) await flush();
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -1559,11 +1579,20 @@ test("PWA streaming .mbox splitter handles chunk boundaries, CRLF/LF, mboxrd >Fr
   expect(items[1]).toEqual({ index: 2, tooLarge: true });
   expect(items[2].text).toContain("Subject: Third\n\nDone.\n");
 
-  // Exercise Import modal end-to-end: pick a 2-message .mbox + 1 .eml, click Import, verify headers & live counts.
-  tab.api.importDialog();
+  // Exercise Import modal end-to-end: empty-inbox discovery opens modal, auto-starts on file selection,
+  // streams .mbox + .eml, tracks progress + beforeunload guard, and renders human completion summary.
+  const emptyImportBtn = tab.api.els.rows.querySelector(".empty-import");
+  expect(emptyImportBtn).toBeTruthy();
+  expect(emptyImportBtn.textContent).toContain("Import from Gmail");
+  emptyImportBtn.click();
+
   const dialog = tab.body.querySelector(".import-dialog");
   expect(dialog).toBeTruthy();
+  const gmailLink = dialog.querySelector("a.imp-gmail");
+  expect(gmailLink?.attrs.href).toBe("https://takeout.google.com/settings/takeout/custom/gmail");
   const fileInput = dialog.querySelector("input");
+  expect(fileInput.attrs.accept).toContain(".zip");
+  expect(fileInput.attrs.accept).toContain(".tgz");
   const mboxFile = Object.assign(
     new Blob([
       "From 1@xxx Mon Jan 01 10:00:00 +0000 2024\nFrom: a@a.example\nSubject: One\n\n>From hi\n\n" +
@@ -1572,11 +1601,9 @@ test("PWA streaming .mbox splitter handles chunk boundaries, CRLF/LF, mboxrd >Fr
     { name: "Mail.mbox" },
   );
   const emlFile = Object.assign(new Blob(["From: c@c.example\r\nSubject: Three\r\n\r\nThird\r\n"]), { name: "single.eml" });
-  fileInput.listeners.change[0]({ target: { files: [mboxFile, emlFile] } });
-  const importBtn = dialog.querySelector(".send");
-  importBtn.listeners.click[0]({});
-  // Wait for async streaming & concurrent fetches to settle.
-  for (let i = 0; i < 10; i++) await flush();
+  // Options is closed by default, so picking files auto-starts without an extra click.
+  fileInput.listeners.change[0]({ target: { files: [mboxFile, emlFile], value: "Mail.mbox" } });
+  for (let i = 0; i < 12; i++) await flush();
 
   expect(importedPayloads).toHaveLength(3);
   for (const p of importedPayloads) {
@@ -1585,6 +1612,412 @@ test("PWA streaming .mbox splitter handles chunk boundaries, CRLF/LF, mboxrd >Fr
     expect(p.csrf).toBe("web");
   }
   expect(importedPayloads[0].body).toContain("\nFrom hi\n");
-  const statNums = dialog.querySelectorAll(".imp-stat").map((el: FakeElement) => el.querySelector("strong")?.textContent);
-  expect(statNums).toEqual(["1", "1", "1", "0"]);
+  expect(dialog.querySelector(".imp-status")?.textContent).toBe("Imported 1 email");
+  expect(dialog.querySelector(".imp-summary")?.textContent).toBe("1 duplicate skipped · 1 spam/trash skipped");
+  expect(dialog.querySelector(".imp-errors")?.hidden).toBe(true);
+  expect(tab.winListeners.beforeunload ?? []).toHaveLength(0);
+});
+
+/** Builds a spec-compliant ZIP archive (stored method 0, deflate method 8, or custom method, with optional ZIP64). */
+async function buildTestZip(
+  entries: { name: string; data: Uint8Array; method?: number }[],
+  opts: { zip64?: boolean } = {},
+): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const cdParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const method = entry.method ?? 0;
+    let comp = entry.data;
+    if (method === 8) {
+      const cs = new CompressionStream("deflate-raw");
+      comp = new Uint8Array(await new Response(new Blob([entry.data]).stream().pipeThrough(cs)).arrayBuffer());
+    }
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lfh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, opts.zip64 ? 45 : 20, true);
+    lv.setUint16(8, method, true);
+    lv.setUint32(18, comp.length, true);
+    lv.setUint32(22, entry.data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lfh.set(nameBytes, 30);
+    parts.push(lfh, comp);
+
+    const extra = opts.zip64 ? new Uint8Array(28) : new Uint8Array(0);
+    if (opts.zip64) {
+      const ev = new DataView(extra.buffer);
+      ev.setUint16(0, 0x0001, true);
+      ev.setUint16(2, 24, true);
+      ev.setBigUint64(4, BigInt(entry.data.length), true);
+      ev.setBigUint64(12, BigInt(comp.length), true);
+      ev.setBigUint64(20, BigInt(offset), true);
+    }
+    const cd = new Uint8Array(46 + nameBytes.length + extra.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, opts.zip64 ? 45 : 20, true);
+    cv.setUint16(6, opts.zip64 ? 45 : 20, true);
+    cv.setUint16(10, method, true);
+    cv.setUint32(20, opts.zip64 ? 0xffffffff : comp.length, true);
+    cv.setUint32(24, opts.zip64 ? 0xffffffff : entry.data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, extra.length, true);
+    cv.setUint32(42, opts.zip64 ? 0xffffffff : offset, true);
+    cd.set(nameBytes, 46);
+    cd.set(extra, 46 + nameBytes.length);
+    cdParts.push(cd);
+
+    offset += lfh.length + comp.length;
+  }
+
+  const cdOffset = offset;
+  const cdSize = cdParts.reduce((s, b) => s + b.length, 0);
+  parts.push(...cdParts);
+  offset += cdSize;
+
+  if (opts.zip64) {
+    const z64Offset = offset;
+    const z64 = new Uint8Array(56);
+    const zv = new DataView(z64.buffer);
+    zv.setUint32(0, 0x06064b50, true);
+    zv.setBigUint64(4, 44n, true);
+    zv.setUint16(12, 45, true);
+    zv.setUint16(14, 45, true);
+    zv.setBigUint64(24, BigInt(entries.length), true);
+    zv.setBigUint64(32, BigInt(entries.length), true);
+    zv.setBigUint64(40, BigInt(cdSize), true);
+    zv.setBigUint64(48, BigInt(cdOffset), true);
+    const loc = new Uint8Array(20);
+    const ldv = new DataView(loc.buffer);
+    ldv.setUint32(0, 0x07064b50, true);
+    ldv.setBigUint64(8, BigInt(z64Offset), true);
+    ldv.setUint32(16, 1, true);
+    parts.push(z64, loc);
+  }
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, opts.zip64 ? 0xffff : entries.length, true);
+  ev.setUint16(10, opts.zip64 ? 0xffff : entries.length, true);
+  ev.setUint32(12, opts.zip64 ? 0xffffffff : cdSize, true);
+  ev.setUint32(16, opts.zip64 ? 0xffffffff : cdOffset, true);
+  parts.push(eocd);
+
+  const total = parts.reduce((s, b) => s + b.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.length;
+  }
+  return out;
+}
+
+/** Builds a gzipped USTAR/PAX `.tgz` archive for streaming tar import tests. */
+async function buildTestTgz(entries: { name: string; data: Uint8Array; paxPath?: string }[]): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const blocks: Uint8Array[] = [];
+
+  const pushHeader = (name: string, size: number, type: number) => {
+    const hdr = new Uint8Array(512);
+    hdr.set(enc.encode(name).subarray(0, 100), 0);
+    hdr.set(enc.encode("0000644\0"), 100);
+    hdr.set(enc.encode("0000000\0"), 108);
+    hdr.set(enc.encode("0000000\0"), 116);
+    hdr.set(enc.encode(`${size.toString(8).padStart(11, "0")}\0`), 124);
+    hdr.set(enc.encode("00000000000\0"), 136);
+    hdr.fill(0x20, 148, 156);
+    hdr[156] = type;
+    hdr.set(enc.encode("ustar\0"), 257);
+    hdr.set(enc.encode("00"), 263);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += hdr[i];
+    hdr.set(enc.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+    blocks.push(hdr);
+  };
+  const pushData = (data: Uint8Array) => {
+    blocks.push(data);
+    const pad = (512 - (data.length % 512)) % 512;
+    if (pad) blocks.push(new Uint8Array(pad));
+  };
+
+  for (const e of entries) {
+    if (e.paxPath) {
+      // Compute exact PAX record length (`<len> path=<value>\n`).
+      const rawTail = enc.encode(` path=${e.paxPath}\n`);
+      let len = rawTail.length + 1;
+      while (String(len).length + rawTail.length !== len) len = String(len).length + rawTail.length;
+      const paxBytes = enc.encode(`${len} path=${e.paxPath}\n`);
+      pushHeader("PaxHeader", paxBytes.length, 0x78);
+      pushData(paxBytes);
+    }
+    pushHeader(e.name, e.data.length, 0x30);
+    pushData(e.data);
+  }
+  blocks.push(new Uint8Array(1024));
+
+  const total = blocks.reduce((s, b) => s + b.length, 0);
+  const tar = new Uint8Array(total);
+  let pos = 0;
+  for (const b of blocks) {
+    tar.set(b, pos);
+    pos += b.length;
+  }
+  const gz = new CompressionStream("gzip");
+  return new Uint8Array(await new Response(new Blob([tar]).stream().pipeThrough(gz)).arrayBuffer());
+}
+
+test("PWA Google Takeout .zip (stored, deflate, ZIP64), .tgz (PAX+USTAR), dropped folders, auto-start, progress & beforeunload", async () => {
+  const idb = new FakeIndexedDB();
+  const imported: { url: string; body: string }[] = [];
+  let pendingResolve: (() => void) | null = null;
+  let holdFirstImport = false;
+  let forceDuplicate = false;
+  let responseFolder = "inbox";
+  let lastView = "inbox";
+
+  const tab = bootAppTab({
+    idb,
+    fetch: async (url, init = {}) => {
+      const respond = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", type: "basic", json: async () => data });
+      if (url.startsWith("/api/web/boot")) {
+        return respond({
+          user: { name: "owner" },
+          identities: [{ name: "Me", email: "me@example.org" }],
+          shared_mailboxes: [],
+          counts: { inbox_unread: 0 },
+          labels: [],
+          view: "inbox",
+          threads: [],
+        });
+      }
+      if (url.startsWith("/api/import")) {
+        if (holdFirstImport) {
+          holdFirstImport = false;
+          await new Promise<void>((resolve) => {
+            pendingResolve = resolve;
+          });
+        }
+        const body = new TextDecoder().decode(init.body as Uint8Array);
+        imported.push({ url, body });
+        if (forceDuplicate) return respond({ ok: true, status: "duplicate", thread_id: "t_dup" });
+        return respond({ ok: true, status: "imported", thread_id: `t_${imported.length}`, folder: responseFolder });
+      }
+      if (url === "/api/views") return respond({ counts: { inbox_unread: 1 } });
+      if (url === "/api/labels") return respond({ labels: [] });
+      if (url.startsWith("/api/views/")) {
+        lastView = url.split("/api/views/")[1].split("?")[0];
+        return respond({ threads: [] });
+      }
+      if (url.startsWith("/api/threads?")) {
+        lastView = new URL(url, "https://mail.example.com").searchParams.get("folder") ?? "";
+        return respond({ threads: [] });
+      }
+      return respond({ ok: true });
+    },
+  });
+  await flush();
+
+  const enc = new TextEncoder();
+  const mbox1 = enc.encode(
+    "From 1@xxx Mon Jan 01 10:00:00 +0000 2024\nFrom: ann@a.example\nSubject: Stored Zip\n\nHi stored\n\n" +
+      "From 2@xxx Tue Jan 02 10:00:00 +0000 2024\nFrom: bo@b.example\nSubject: Second Zip\n\nHi second\n",
+  );
+  const mboxDeflate = enc.encode(
+    "From 3@xxx Wed Jan 03 10:00:00 +0000 2024\nFrom: cat@c.example\nSubject: Deflate Zip\n\n" + "Body text ".repeat(40) + "\n",
+  );
+  const emlBytes = enc.encode("From: dan@d.example\r\nSubject: Loose EML\r\n\r\nSingle eml\r\n");
+
+  // 1. ZIP reader: stored (method 0) + deflate (method 8) + ZIP64 + skips non-mail & __MACOSX/._*.
+  const zipBytes = await buildTestZip(
+    [
+      { name: "Takeout/archive_browser.html", data: enc.encode("<html>index</html>"), method: 8 },
+      { name: "__MACOSX/Takeout/Mail/._All mail.mbox", data: mbox1, method: 0 },
+      { name: "Takeout/Mail/Stored.mbox", data: mbox1, method: 0 },
+      { name: "Takeout/Mail/All mail.mbox", data: mboxDeflate, method: 8 },
+      { name: "Takeout/Mail/note.eml", data: emlBytes, method: 8 },
+    ],
+    { zip64: true },
+  );
+  const zipFile = Object.assign(new Blob([zipBytes]), { name: "takeout-001.zip" });
+  const zipEntries = await tab.api.readZipMailEntries(zipFile);
+  expect(zipEntries.map((e: any) => e.name)).toEqual([
+    "Takeout/Mail/Stored.mbox",
+    "Takeout/Mail/All mail.mbox",
+    "Takeout/Mail/note.eml",
+  ]);
+
+  // Stream deflate entry into streamMboxMessages and verify onProgress callback advances cleanly.
+  const progMarks: number[] = [];
+  const streamedFromZip: string[] = [];
+  const defStream = await tab.api.openZipEntryStream(zipFile, zipEntries[1]);
+  await tab.api.streamMboxMessages(
+    defStream,
+    async (item: any) => {
+      streamedFromZip.push(new TextDecoder().decode(item.bytes));
+    },
+    {
+      name: zipEntries[1].name,
+      size: zipEntries[1].uncompSize,
+      onProgress: (done: number) => progMarks.push(done),
+    },
+  );
+  expect(streamedFromZip).toHaveLength(1);
+  expect(streamedFromZip[0]).toContain("Subject: Deflate Zip");
+  expect(progMarks.length).toBeGreaterThan(0);
+  expect(progMarks[progMarks.length - 1]).toBe(mboxDeflate.length);
+
+  // 2. Drag-and-drop .zip onto .imp-pick: auto-starts, tracks <progress>, attaches beforeunload while running & removes on finish.
+  tab.api.importDialog();
+  const dialog = tab.body.querySelector(".import-dialog");
+  const pickBox = dialog.querySelector(".imp-pick");
+  const progressBar = dialog.querySelector("progress.imp-bar");
+  expect(pickBox).toBeTruthy();
+  expect(progressBar).toBeTruthy();
+
+  pickBox.listeners.dragenter[0]({ preventDefault() {} });
+  expect(pickBox.classList.contains("drag")).toBe(true);
+  pickBox.listeners.dragleave[0]({ preventDefault() {} });
+  expect(pickBox.classList.contains("drag")).toBe(false);
+
+  holdFirstImport = true;
+  pickBox.listeners.drop[0]({
+    preventDefault() {},
+    dataTransfer: { files: [zipFile] },
+  });
+  for (let i = 0; i < 6; i++) await flush();
+
+  // While running: beforeunload listener is active and status instructs user to keep tab open.
+  expect(tab.winListeners.beforeunload ?? []).toHaveLength(1);
+  expect(dialog.querySelector(".imp-status")?.textContent).toContain("Keep this tab open");
+  expect(progressBar.hidden).toBe(false);
+
+  pendingResolve?.();
+  for (let i = 0; i < 20; i++) await flush();
+
+  // After completion: 4 messages imported (2 from Stored.mbox + 1 from All mail.mbox + 1 from note.eml),
+  // beforeunload removed, clean headline without 0-count noise.
+  expect(imported).toHaveLength(4);
+  expect(tab.winListeners.beforeunload ?? []).toHaveLength(0);
+  expect(dialog.querySelector(".imp-status")?.textContent).toBe("Imported 4 emails");
+  expect(dialog.querySelector(".imp-summary")?.hidden).toBe(true);
+  expect(progressBar.hidden).toBe(true);
+
+  // 3. Empty/non-mail .zip and unsupported compression .zip produce clear human errors.
+  const emptyZipBytes = await buildTestZip([{ name: "Takeout/archive_browser.html", data: enc.encode("<html/>"), method: 0 }]);
+  const emptyZip = Object.assign(new Blob([emptyZipBytes]), { name: "drive-only.zip" });
+  pickBox.listeners.drop[0]({ preventDefault() {}, dataTransfer: { files: [emptyZip] } });
+  for (let i = 0; i < 10; i++) await flush();
+  expect(dialog.querySelector(".imp-status")?.textContent).toBe("No mail (.mbox or .eml) found inside drive-only.zip.");
+
+  const badMethodZipBytes = await buildTestZip([{ name: "Takeout/Mail/All.mbox", data: mbox1, method: 99 }]);
+  const badMethodZip = Object.assign(new Blob([badMethodZipBytes]), { name: "bzip.zip" });
+  pickBox.listeners.drop[0]({ preventDefault() {}, dataTransfer: { files: [badMethodZip] } });
+  for (let i = 0; i < 10; i++) await flush();
+  expect(dialog.querySelector(".imp-status")?.textContent).toContain("unzip it and pick the .mbox file");
+
+  // 4. .tgz / .tar.gz with PAX extended path + USTAR entry + ignored metadata & __MACOSX.
+  imported.length = 0;
+  const tgzBytes = await buildTestTgz([
+    { name: "Takeout/archive_browser.html", data: enc.encode("<html/>") },
+    { name: "__MACOSX/Takeout/Mail/._junk.mbox", data: mbox1 },
+    {
+      name: "truncated.mbox",
+      paxPath: "Takeout/Mail/All mail Including Spam and Trash.mbox",
+      data: mboxDeflate,
+    },
+    { name: "Takeout/Mail/single.eml", data: emlBytes },
+  ]);
+  const tgzFile = Object.assign(new Blob([tgzBytes]), { name: "takeout-001.tgz" });
+  pickBox.listeners.drop[0]({ preventDefault() {}, dataTransfer: { files: [tgzFile] } });
+  for (let i = 0; i < 20; i++) await flush();
+  expect(imported).toHaveLength(2);
+  expect(imported[0].body).toContain("Subject: Deflate Zip");
+  expect(imported[1].body).toContain("Subject: Loose EML");
+  expect(dialog.querySelector(".imp-status")?.textContent).toBe("Imported 2 emails");
+
+  // 5. Dropped folder via webkitGetAsEntry (Safari auto-unzipped Takeout/ + Apple Mail INBOX.mbox/mbox bundle)
+  // AND Options-open manual flow routing to Archive + View mail switching straight to archive!
+  imported.length = 0;
+  responseFolder = "archive";
+  const fakeFileEntry = (name: string, blob: Blob) => ({
+    name,
+    isFile: true,
+    isDirectory: false,
+    file: (ok: (f: any) => void) => ok(Object.assign(blob, { name })),
+  });
+  const fakeDirEntry = (name: string, batches: any[][]) => ({
+    name,
+    isFile: false,
+    isDirectory: true,
+    createReader: () => {
+      let i = 0;
+      return { readEntries: (ok: (xs: any[]) => void) => ok(i < batches.length ? batches[i++] : []) };
+    },
+  });
+  const takeoutDir = fakeDirEntry("Takeout", [
+    [fakeFileEntry("archive_browser.html", new Blob(["<html/>"])), fakeDirEntry("__MACOSX", [[fakeFileEntry("._bad.mbox", new Blob([mbox1]))]])],
+    [
+      fakeDirEntry("Mail", [[fakeFileEntry("All mail.mbox", new Blob([mboxDeflate]))]]),
+      fakeDirEntry("INBOX.mbox", [[fakeFileEntry("mbox", new Blob([mbox1])), fakeFileEntry("table_of_contents", new Blob(["toc"]))]]),
+    ],
+  ]);
+
+  const optsDetails = dialog.querySelector("details.imp-opts");
+  const folderSel = dialog.querySelector("#imp-folder");
+  const spamCheck = dialog.querySelectorAll('input[type="checkbox"]')[0];
+  optsDetails.open = true;
+  optsDetails.listeners.toggle[0]({});
+  folderSel.value = "archive";
+  spamCheck.checked = true;
+
+  pickBox.listeners.drop[0]({
+    preventDefault() {},
+    dataTransfer: { items: [{ webkitGetAsEntry: () => takeoutDir }], files: [] },
+  });
+  for (let i = 0; i < 8; i++) await flush();
+  // Because Options was open, drop did NOT auto-start — user clicks Import manually.
+  expect(imported).toHaveLength(0);
+  const startBtn = dialog.querySelectorAll("button.send")[0];
+  expect(startBtn.disabled).toBe(false);
+  startBtn.click();
+  for (let i = 0; i < 20; i++) await flush();
+
+  expect(imported).toHaveLength(3);
+  expect(imported[0].url).toBe("/api/import?folder=archive&include_spam=1");
+  expect(dialog.querySelector(".imp-status")?.textContent).toBe("Imported 3 emails");
+  const viewBtn = dialog.querySelectorAll("button.send")[1];
+  expect(viewBtn.hidden).toBe(false);
+  expect(viewBtn.textContent).toBe("View mail");
+  viewBtn.click();
+  for (let i = 0; i < 6; i++) await flush();
+  expect(tab.api.S.view).toBe("archive");
+  expect(lastView).toBe("archive");
+
+  // 6. All-duplicates completion copy + cancel removes beforeunload cleanly.
+  tab.api.importDialog();
+  const d2 = tab.body.querySelector(".import-dialog");
+  const p2 = d2.querySelector(".imp-pick");
+  forceDuplicate = true;
+  p2.listeners.drop[0]({ preventDefault() {}, dataTransfer: { files: [Object.assign(new Blob([emlBytes]), { name: "dup.eml" })] } });
+  for (let i = 0; i < 10; i++) await flush();
+  expect(d2.querySelector(".imp-status")?.textContent).toBe("All emails in this file are already in Cloudmail");
+
+  // Cancel mid-flight removes beforeunload guard immediately.
+  forceDuplicate = false;
+  holdFirstImport = true;
+  p2.listeners.drop[0]({ preventDefault() {}, dataTransfer: { files: [Object.assign(new Blob([mbox1]), { name: "cancel.mbox" })] } });
+  for (let i = 0; i < 5; i++) await flush();
+  expect(tab.winListeners.beforeunload ?? []).toHaveLength(1);
+  const cancelBtn = d2.querySelector(".dialog-foot").querySelector("button.tool");
+  cancelBtn.click();
+  pendingResolve?.();
+  for (let i = 0; i < 10; i++) await flush();
+  expect(tab.winListeners.beforeunload ?? []).toHaveLength(0);
+  expect(d2.querySelector(".imp-status")?.textContent).toContain("Import cancelled");
 });
