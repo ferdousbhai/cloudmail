@@ -13,8 +13,8 @@ repository = "https://github.com/ferdousbhai/cloudmail"
 [workspace.dependencies]
 cloudmail-api = { path = "crates/cloudmail-api" }
 libc = "0.2"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 # Keep line tables on workspace crates for readable backtraces/gdb while stripping dependency DWARF,
 # which shrinks dev target/ and CI cache by >60% and speeds up incremental linking.

@@ -11,10 +11,10 @@ repository.workspace = true
 cloudmail-api.workspace = true
 serde_json.workspace = true
 gtk = { version = "0.11", package = "gtk4", features = ["v4_16"] }
-omui = { git = "https://github.com/ferdousbhai/omui", rev = "cb2ee3edab959e51fff0de90a6cb2ad0e46a012e" }
+omui = { git = "https://github.com/ferdousbhai/omui", rev = "75c341681266df13ba35486f88aeed7ba1e88788" }
 webkit6 = "0.6"
-ammonia = "4.2.0"
-rusqlite = { version = "0.37", features = ["bundled"] }
+ammonia = "4.2.8"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
 [features]
 # Scripted QA (dev/qa.sh, bin/check): omui drives the app through JSON lines on stdin. Release builds leave it off.
