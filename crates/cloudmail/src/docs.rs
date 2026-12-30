@@ -21,28 +21,6 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
     ),
     ("status", &["cloudmail status", "cloudmail status --json"]),
     (
-        "inbox",
-        &[
-            "cloudmail inbox",
-            "cloudmail inbox --unread --limit 10",
-            "cloudmail inbox --ids-only",
-        ],
-    ),
-    ("archive", &["cloudmail archive --limit 50"]),
-    ("sent", &["cloudmail sent"]),
-    ("blocked", &["cloudmail blocked"]),
-    (
-        "threads",
-        &["cloudmail threads list --folder all --since 1790000000000"],
-    ),
-    (
-        "threads list",
-        &[
-            "cloudmail threads list --folder screener",
-            "cloudmail threads list --folder all --limit 100",
-        ],
-    ),
-    (
         "search",
         &[
             "cloudmail search invoice",
@@ -50,9 +28,23 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
             "cloudmail search --from jane@example.com --date last_30_days",
             "cloudmail search --subject invoice --attachment pdfs --in archive",
             "cloudmail search trip --exact \"boarding pass\" --none newsletter --date 2025",
+            "cloudmail search --starred",
+            "cloudmail search --label Travel --json",
         ],
     ),
-    ("thread", &["cloudmail thread read t_ad7e6e0b172e481aaa3c"]),
+    (
+        "thread",
+        &["cloudmail thread list", "cloudmail thread read t_ad7e6e0b172e481aaa3c"],
+    ),
+    (
+        "thread list",
+        &[
+            "cloudmail thread list",
+            "cloudmail thread list --unread --limit 10",
+            "cloudmail thread list --folder archive --limit 50",
+            "cloudmail thread list --folder all --since 1790000000000",
+        ],
+    ),
     (
         "thread read",
         &[
@@ -64,7 +56,7 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         "thread archive",
         &[
             "cloudmail thread archive t_1 t_2",
-            "cloudmail inbox --ids-only | xargs cloudmail thread archive",
+            "cloudmail thread list --ids-only | xargs cloudmail thread archive",
         ],
     ),
     (
@@ -75,7 +67,6 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
     ("thread markread", &["cloudmail thread markread t_1 t_2"]),
     ("thread star", &["cloudmail thread star t_ad7e6e0b172e481aaa3c"]),
     ("thread unstar", &["cloudmail thread unstar t_1 t_2"]),
-    ("starred", &["cloudmail starred", "cloudmail starred --limit 50 --json"]),
     (
         "label",
         &[
@@ -106,13 +97,6 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         &["cloudmail label remove Travel t_ad7e6e0b172e481aaa3c"],
     ),
     (
-        "label threads",
-        &[
-            "cloudmail label threads Travel",
-            "cloudmail label threads Travel --json",
-        ],
-    ),
-    (
         "forward",
         &[
             "cloudmail forward t_ad7e6e0b172e481aaa3c --to ann@example.com -m \"FYI, see below.\"",
@@ -125,7 +109,6 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
         &["cloudmail thread delete t_ad7e6e0b172e481aaa3c --yes"],
     ),
     ("screener", &["cloudmail screener", "cloudmail screener --json"]),
-    ("screener list", &["cloudmail screener list --ids-only"]),
     (
         "screener approve",
         &[
@@ -135,11 +118,11 @@ pub const EXAMPLES: &[(&str, &[&str])] = &[
     ),
     ("screener block", &["cloudmail screener block spam@bad.biz"]),
     (
-        "senders",
+        "screener senders",
         &[
-            "cloudmail senders",
-            "cloudmail senders --status blocked --search example.com",
-            "cloudmail senders --json",
+            "cloudmail screener senders",
+            "cloudmail screener senders --status blocked --search example.com",
+            "cloudmail screener senders --json",
         ],
     ),
     (
@@ -460,25 +443,19 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         "CORE COMMANDS",
         &[
             ("open", "Open the desktop app, or a thread or draft in it"),
-            ("inbox", "List threads in the Inbox"),
+            ("thread", "List, read, archive, star, mark and delete threads"),
             ("search", "Search mail by words and refinements"),
-            ("thread", "Read, archive, star, mark and delete threads"),
             ("reply", "Reply to a thread"),
             ("forward", "Forward a message or a thread, with its files"),
             ("compose", "Write and send a new message"),
             ("send", "Send a local Markdown draft file with YAML frontmatter"),
             ("draft", "Write a message without sending it"),
-            ("screener", "Decide who gets to email you"),
+            ("screener", "Screen waiting senders in or out, and list decided senders"),
         ],
     ),
     (
         "MAIL",
         &[
-            ("archive", "List archived threads"),
-            ("sent", "List threads you have sent mail in"),
-            ("blocked", "List threads from blocked senders"),
-            ("threads", "List threads in any folder"),
-            ("starred", "List starred threads"),
             ("attachment", "List and save files from a thread"),
             ("raw", "Download a message's original .eml"),
             ("import", "Import mail from .mbox files, .eml files, or directories"),
@@ -494,7 +471,6 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         "ORGANIZE",
         &[
             ("label", "Your labels: make them and put them on threads"),
-            ("senders", "List everyone screened in or out"),
             ("mailbox", "Manage the addresses you receive and send at"),
             ("settings", "View and change worker settings (forwarding)"),
         ],
@@ -530,7 +506,7 @@ pub const TOPICS: &[(&str, &str)] = &[
 ];
 
 const ROOT_EXAMPLES: &[&str] = &[
-    "cloudmail inbox --unread",
+    "cloudmail thread list --unread",
     "cloudmail search invoice --from jane@example.com --date last_30_days",
     "cloudmail thread read t_ad7e6e0b172e481aaa3c --markdown",
     "cloudmail reply t_ad7e6e0b172e481aaa3c -m \"Sounds good.\"",
@@ -776,7 +752,7 @@ const OUTPUT_TOPIC: &str = r#"When stdout is piped, every command prints one JSO
 - `breadcrumbs` suggest the next commands; placeholders look like `<id>`.
 - `--quiet` prints only `data`; `--ids-only` prints one ID per line; `--count` prints a number.
 - `--json` forces the envelope on a terminal; `--styled` forces human text when piped.
-- `--markdown` prints Markdown for another document: a table for a list of threads (inbox, search, …), a
+- `--markdown` prints Markdown for another document: a table for a list of threads (`thread list`, `search`, …), a
   document for `thread read`. Other commands print their usual text.
 - Two exceptions: `cloudmail watch` (and `cloudmail sync --follow`) stream one JSON object per line (JSONL),
   and `cloudmail skill` prints its SKILL.md as plain markdown; neither has an envelope.
@@ -825,7 +801,7 @@ people: its admin deployed it with `setup` and invites others, who `connect` wit
 
 - Threads (IDs `t_…`) contain messages (`m_…`), which have attachments (`a_…`). Times are Unix ms.
 - `cloudmail open <id>` shows the user one item in the desktop app: a thread's ID in its window, a draft's in
-  the composer (any ID `inbox`, `search` or `draft list` prints). It starts the app or brings its window forward,
+  the composer (any ID `thread list`, `search` or `draft list` prints). It starts the app or brings its window forward,
   and prints nothing; an argument that is no such ID, `mailto:` link, `cloudmail:screener` or `cloudmail:drafts` is a `usage` error.
 - Folders: `screener`, `inbox`, `archive`, `blocked`. `sent` is a view of threads you wrote in; `all` = every folder but blocked.
 - Mailboxes are your own addresses. A screened mailbox sends first-time senders to the Screener; a
@@ -910,14 +886,14 @@ Share a mailbox (admin): everyone in it gets its mail as their own copy and may 
 Triage the Screener:
 
     cloudmail screener --json                       # data: [{email, name, thread_count, last_thread_id, last_subject, last_at}]
-    cloudmail threads list --folder screener --json # the waiting threads themselves
+    cloudmail thread list --folder screener --json  # the waiting threads themselves
     cloudmail screener approve alice@example.com
     cloudmail screener block spam@bad.biz
-    cloudmail senders --json                        # everyone decided: [{email, name, status, decided_at}]
+    cloudmail screener senders --json               # everyone decided: [{email, name, status, decided_at}]
 
 Read and reply:
 
-    cloudmail inbox --unread --json
+    cloudmail thread list --unread --json
     cloudmail thread read <thread-id> --json        # data: {thread, messages: [{id, from, to, text, has_html, auth, attachments}], reply_notes}; add --html for the HTML
     cloudmail reply <thread-id> -m "Thanks, that works." --dry-run --json   # preview the request
     cloudmail reply <thread-id> -m "Thanks, that works."
@@ -925,10 +901,10 @@ Read and reply:
 
 Star, label and forward (Gmail's ways, beside the Screener, Inbox and Archive, which they leave as they are):
 
-    cloudmail thread star <thread-id>              # cloudmail starred --json lists them; thread unstar takes it off
+    cloudmail thread star <thread-id>              # cloudmail search --starred --json lists them; thread unstar takes it off
     cloudmail label create Travel --color '#1d76db'
     cloudmail label apply Travel <thread-id>        # several labels a thread; label remove takes one off
-    cloudmail label threads Travel --json           # or: cloudmail search --label Travel --starred
+    cloudmail search --label Travel --json          # or combine: cloudmail search --label Travel --starred
     cloudmail label list --json                     # data: [{id, name, color, threads, unread}]
     cloudmail forward <thread-id> --to ann@example.com -m "FYI"   # the latest message; --all: the whole thread
     cloudmail forward <message-id> --to ann@example.com --draft --json   # keep it as a draft instead

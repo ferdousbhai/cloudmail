@@ -3,100 +3,19 @@
 use serde_json::json;
 
 use cloudmail_api::search::local_time_zone;
-use cloudmail_api::{ErrorKind, ForwardRequest, Label, SearchQuery, SendRequest};
+use cloudmail_api::{ErrorKind, ForwardRequest, Label, SendRequest};
 
 use crate::Ctx;
 use crate::cli::*;
 use crate::drafts::{draft_crumbs, show_human, show_markdown};
 use crate::mail::{
-    addresses, attachments, confirm_with, each, missing, plural, read_stdin, sent_response, shell_join, thread_crumbs,
+    addresses, attachments, confirm_with, each, missing, plural, read_stdin, sent_response, shell_join,
     with_attachments,
 };
-use crate::output::{self, CliError, CliResult, Mode, Response, crumb, dim};
-use crate::render::{self, clean_line, pad};
+use crate::output::{self, CliError, CliResult, Response, crumb, dim};
+use crate::render::{clean_line, pad};
 
 const LABELS_HINT: &str = "Try: cloudmail label list";
-
-/// Threads a search finds, as `search` lists them.
-fn listed(
-    ctx: &Ctx,
-    q: &SearchQuery,
-    summary_suffix: String,
-    empty_text: String,
-    next_cmd: impl FnOnce(i64) -> String,
-) -> CliResult {
-    let threads = ctx.client()?.search_threads(q)?;
-    let full_page = threads.len() as u32 >= q.limit.max(1);
-    let oldest = threads.last().map(|t| t.last_at);
-    let more_cmd = if full_page && let Some(before) = oldest {
-        Some(next_cmd(before))
-    } else {
-        None
-    };
-    let summary = if more_cmd.is_some() {
-        format!(
-            "{} {summary_suffix} (limit {}; more available)",
-            plural(threads.len(), "thread"),
-            q.limit
-        )
-    } else {
-        format!("{} {summary_suffix}", plural(threads.len(), "thread"))
-    };
-    let mut crumbs = thread_crumbs();
-    if let Some(cmd) = &more_cmd {
-        crumbs.push(crumb("more", cmd, "Next page"));
-    }
-    crate::sources::say(crate::sources::How::Listed, &threads);
-    let mut resp = match ctx.mode {
-        Mode::Json | Mode::Quiet => Response::new(&threads, summary),
-        _ => Response::from_value(serde_json::Value::Null, summary),
-    }
-    .crumbs(crumbs)
-    .meta("limit", q.limit);
-    if full_page && let Some(before) = oldest {
-        resp = resp.meta("has_more", true).meta("next_before", before);
-    }
-    match ctx.mode {
-        Mode::Human => {
-            let human = if threads.is_empty() {
-                empty_text
-            } else {
-                let mut out = render::threads(&threads, true);
-                if let Some(cmd) = &more_cmd {
-                    out.push_str(&format!(
-                        "\nShowing {} (limit {}, more available). Next: {cmd}",
-                        threads.len(),
-                        q.limit
-                    ));
-                }
-                out
-            };
-            resp = resp.human(human);
-        }
-        Mode::Markdown => {
-            let md = if threads.is_empty() {
-                empty_text
-            } else {
-                render::threads_markdown(&threads)
-            };
-            resp = resp.markdown(md);
-        }
-        Mode::Ids | Mode::Count => resp = resp.ids(threads.into_iter().map(|t| t.id).collect()),
-        Mode::Json | Mode::Quiet => {}
-    }
-    Ok(resp)
-}
-
-pub fn starred(ctx: &Ctx, a: &StarredArgs) -> CliResult {
-    let q = SearchQuery {
-        starred: true,
-        page_before: a.before,
-        ..SearchQuery::words("", a.limit)
-    };
-    listed(ctx, &q, "starred".into(), "No starred threads (0).".into(), |before| {
-        format!("cloudmail starred --before {before} --limit {}", a.limit)
-    })
-}
 
 /// A label's name for a summary, or what was asked for when it isn't known.
 fn shown(l: &Label) -> String {
@@ -136,7 +55,7 @@ fn label_crumbs(label: &str) -> Vec<output::Breadcrumb> {
         ),
         crumb(
             "threads",
-            &format!("cloudmail label threads {label}"),
+            &format!("cloudmail search --label {label}"),
             "List its threads",
         ),
     ]
@@ -224,22 +143,6 @@ pub fn label(ctx: &Ctx, cmd: LabelCommand) -> CliResult {
                 client.label_thread(id, &[], std::slice::from_ref(&label)).map(drop)
             })
         }
-        LabelCommand::Threads { label, limit, before } => {
-            let q = SearchQuery {
-                label: Some(label.clone()),
-                page_before: before,
-                ..SearchQuery::words("", limit)
-            };
-            let cmd_label = output::shell_arg(&label);
-            let label_clean = clean_line(&label);
-            listed(
-                ctx,
-                &q,
-                format!("labelled \"{label_clean}\""),
-                format!("No threads labelled \"{label_clean}\" (0)."),
-                |oldest| format!("cloudmail label threads {cmd_label} --before {oldest} --limit {limit}"),
-            )
-        }
     }
 }
 
@@ -270,7 +173,7 @@ pub fn forward(ctx: &Ctx, a: &ForwardArgs) -> CliResult {
     let text = note(a)?;
     let files = attachments(&a.attach)?;
     let client = ctx.client()?;
-    let hint = "Try: cloudmail inbox (or `cloudmail thread read <thread-id>` for message IDs)";
+    let hint = "Try: cloudmail thread list (or `cloudmail thread read <thread-id>` for message IDs)";
     // A thread's forward goes out from the mailbox the thread came to, as a reply would; anything else, from the
     // first, unless --from says.
     let mut from = a.from.clone();

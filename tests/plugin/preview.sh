@@ -36,19 +36,20 @@ done
 cp "$here/preview.qml" "$work/shell/shell.qml"
 cp -r "$root/plugin" "$work/shell/plugin"
 
-# The made-up mail: three unread threads and one sender waiting, as `cloudmail inbox` and `cloudmail screener`
-# print them. Nobody here exists.
+# The made-up mail: three unread threads and one sender waiting, as `cloudmail bar` prints them.
+# Nobody here exists.
 thread() { # name email subject last_at
   jq -cn --arg name "$1" --arg email "$2" --arg subject "$3" --argjson at "$4" \
     '{id: "t_\($at)", subject: $subject, folder: "inbox", from: {name: $name, email: $email}, unread: true, last_at: $at}'
 }
-envelope() { jq -n --argjson data "$1" '{ok: true, data: $data, summary: "", breadcrumbs: [], meta: {}}'; }
-envelope "[$(thread 'Dana Lee' dana@example.com 'Lunch on Thursday?' 3000),$(thread 'Northwind Billing' billing@example.org 'Your invoice for November' 2000),$(thread 'Book Club' club@example.net 'November pick: The Left Hand of Darkness' 1000)]" \
-  >"$work/mail/inbox.json"
-envelope '[{"email":"new@example.com","name":null,"thread_count":1,"last_at":1}]' >"$work/mail/screener.json"
+jq -n \
+  --argjson inbox "[$(thread 'Dana Lee' dana@example.com 'Lunch on Thursday?' 3000),$(thread 'Northwind Billing' billing@example.org 'Your invoice for November' 2000),$(thread 'Book Club' club@example.net 'November pick: The Left Hand of Darkness' 1000)]" \
+  --argjson screener '[{"email":"new@example.com","name":null,"thread_count":1,"last_at":1}]' \
+  '{ok: true, data: {inbox: $inbox, screener: $screener, screener_ok: true, drafts: 0}, summary: "", breadcrumbs: [], meta: {limit: 100}}' \
+  >"$work/mail/bar.json"
 cat >"$work/bin/cloudmail" <<STANDIN
 #!/bin/sh
-case \$1 in inbox|screener) cat "$work/mail/\$1.json" ;; *) exit 9 ;; esac
+case \$1 in bar) cat "$work/mail/bar.json" ;; *) exit 9 ;; esac
 STANDIN
 chmod +x "$work/bin/cloudmail"
 # The widget's path holds what check.sh needs and the stand-in, nothing else.

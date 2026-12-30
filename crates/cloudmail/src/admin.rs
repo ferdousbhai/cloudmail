@@ -15,7 +15,7 @@ use crate::render;
 use crate::setup;
 
 const TOP_COMMANDS: &[(&str, &str)] = &[
-    ("cloudmail inbox", "List the Inbox"),
+    ("cloudmail thread list", "List the Inbox"),
     ("cloudmail screener", "Senders waiting for a yes or no"),
     ("cloudmail thread read <id>", "Read a thread"),
     ("cloudmail reply <id> -m <text>", "Reply"),
@@ -118,7 +118,7 @@ pub fn status(ctx: &Ctx) -> CliResult {
             format!("a copy of every message goes to {}", settings.forward_to)
         },
     );
-    let mut crumbs = vec![crumb("inbox", "cloudmail inbox", "List the Inbox")];
+    let mut crumbs = vec![crumb("inbox", "cloudmail thread list", "List the Inbox")];
     if counts.screener > 0 {
         crumbs.insert(0, crumb("screener", "cloudmail screener", "Decide on waiting senders"));
     }
@@ -631,7 +631,7 @@ pub fn connect(args: &ConnectArgs) -> CliResult {
     Ok(
         Response::new(json!({ "api_url": api_url, "user": connected.user }), summary).crumbs(vec![
             crumb("status", "cloudmail status", "Check the connection"),
-            crumb("inbox", "cloudmail inbox", "List the Inbox"),
+            crumb("inbox", "cloudmail thread list", "List the Inbox"),
         ]),
     )
 }

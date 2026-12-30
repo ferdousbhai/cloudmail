@@ -62,22 +62,16 @@ public final class CloudmailClient: Sendable {
     // MARK: - Folders, Search, Labels
 
     public func listThreads(folder: String, limit: Int = 50, unreadOnly: Bool = false) async throws -> [ThreadSummary] {
-        var args: [String]
-        switch folder {
-        case "starred":
-            args = ["starred", "--limit=\(limit)", "--json"]
-        case "inbox", "archive", "sent", "blocked":
-            args = [folder, "--limit=\(limit)", "--json"]
-            if unreadOnly { args.append("--unread") }
-        default:
-            args = ["threads", "list", "--folder=\(folder)", "--limit=\(limit)", "--json"]
-            if unreadOnly { args.append("--unread") }
+        if folder == "starred" {
+            return try await invoke(["search", "--starred", "--limit=\(limit)", "--json"], as: [ThreadSummary].self)
         }
+        var args = ["thread", "list", "--folder=\(folder)", "--limit=\(limit)", "--json"]
+        if unreadOnly { args.append("--unread") }
         return try await invoke(args, as: [ThreadSummary].self)
     }
 
     public func listLabelThreads(label: String, limit: Int = 50) async throws -> [ThreadSummary] {
-        try await invoke(["label", "threads", "--limit=\(limit)", "--json", "--", label], as: [ThreadSummary].self)
+        try await invoke(["search", "--label=\(label)", "--limit=\(limit)", "--json"], as: [ThreadSummary].self)
     }
 
     public func search(query: String, limit: Int = 50) async throws -> [ThreadSummary] {

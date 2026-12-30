@@ -38,7 +38,7 @@ final class ModelsAndBridgeTests: XCTestCase {
                 """
                 return CommandOutput(status: 0, stdout: Data(json.utf8))
             }
-            if args.first == "inbox" {
+            if args.prefix(2) == ["thread", "list"] {
                 let json = """
                 {
                   "ok": true,
@@ -81,6 +81,19 @@ final class ModelsAndBridgeTests: XCTestCase {
         XCTAssertEqual(threads[0].displaySender, "Jane Doe")
         XCTAssertTrue(threads[0].starred)
         XCTAssertEqual(threads[0].labels.first?.name, "Work")
+        XCTAssertEqual(runner.invocations.last?.0, ["thread", "list", "--folder=inbox", "--limit=50", "--json"])
+    }
+
+    func testStarredAndLabelThreadsUseSearchFilters() async throws {
+        let runner = MockRunner { _, _ in
+            CommandOutput(status: 0, stdout: Data(#"{"ok":true,"data":[]}"#.utf8))
+        }
+        let client = CloudmailClient(runner: runner)
+        _ = try await client.listThreads(folder: "starred", limit: 25)
+        _ = try await client.listLabelThreads(label: "-urgent", limit: 30)
+
+        XCTAssertEqual(runner.invocations[0].0, ["search", "--starred", "--limit=25", "--json"])
+        XCTAssertEqual(runner.invocations[1].0, ["search", "--label=-urgent", "--limit=30", "--json"])
     }
 
     func testSetApiTokenPassesSecretStrictlyViaStdinNeverArgv() async throws {
@@ -142,7 +155,7 @@ final class ModelsAndBridgeTests: XCTestCase {
 
     func testHyphenPrefixedUserStringsUseDoubleDashAndEquals() async throws {
         let runner = MockRunner { args, _ in
-            if args.first == "search" || (args.first == "label" && args.dropFirst().first == "threads") {
+            if args.first == "search" {
                 return CommandOutput(status: 0, stdout: Data(#"{"ok":true,"data":[]}"#.utf8))
             }
             if args.first == "label" && args.dropFirst().first == "create" {

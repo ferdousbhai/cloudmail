@@ -116,9 +116,8 @@ fn locate_command<'a>(root: &'a Command, raw_args: &[String]) -> (Vec<&'a str>, 
 
 fn missing_subcommand_hint(path: &str, valid: &[&str]) -> String {
     match path {
-        "threads" => "Try: cloudmail threads list --folder inbox".to_string(),
         "thread" => {
-            "Try: cloudmail thread read <id> (or archive|unarchive|markread|unread|star|unstar|delete)".to_string()
+            "Try: cloudmail thread list (or read|archive|unarchive|markread|unread|star|unstar|delete)".to_string()
         }
         "draft" => {
             "Try: cloudmail draft list (or cloudmail draft create --to <email> --subject <subject> -m \"<text>\")"
@@ -133,7 +132,7 @@ fn missing_subcommand_hint(path: &str, valid: &[&str]) -> String {
         "settings" => "Try: cloudmail settings get".to_string(),
         "web" => "Try: cloudmail web status".to_string(),
         "config" => "Try: cloudmail config show".to_string(),
-        "" => "Try: cloudmail inbox (or `cloudmail commands --json`)".to_string(),
+        "" => "Try: cloudmail thread list (or `cloudmail commands --json`)".to_string(),
         _ => {
             if let Some(ex) = docs::examples_for(path).and_then(|e| e.first()) {
                 format!("Try: {ex}")
@@ -184,7 +183,7 @@ fn unknown_subcommand_hint(path: &str, current: &Command, bad: &str, raw_args: &
     }
 
     if path.is_empty() {
-        "Try: cloudmail inbox, `cloudmail search <words>`, or `cloudmail commands --json`".to_string()
+        "Try: cloudmail thread list, `cloudmail search <words>`, or `cloudmail commands --json`".to_string()
     } else if !valid.is_empty() {
         format!(
             "Valid subcommands for `cloudmail {path}`: {}. Try: cloudmail {path} --help",
@@ -197,9 +196,19 @@ fn unknown_subcommand_hint(path: &str, current: &Command, bad: &str, raw_args: &
 
 fn curated_subcommand_hint(path: &str, bad: &str, next_id: Option<&str>) -> Option<String> {
     let hint = match (path, bad) {
-        // Root-level guesses
+        // Root-level guesses & removed forms
+        ("", "inbox") => "Try: cloudmail thread list".to_string(),
+        ("", "archive") => match next_id {
+            Some(id) if id.starts_with("t_") => format!("Try: cloudmail thread archive {}", shell_arg(id)),
+            _ => "Try: cloudmail thread list --folder archive (or `cloudmail thread archive <id>`)".to_string(),
+        },
+        ("", "sent") => "Try: cloudmail thread list --folder sent".to_string(),
+        ("", "blocked") => "Try: cloudmail thread list --folder blocked".to_string(),
+        ("", "threads") => "Try: cloudmail thread list (or `cloudmail thread list --folder all`)".to_string(),
+        ("", "starred") => "Try: cloudmail search --starred".to_string(),
+        ("", "senders") => "Try: cloudmail screener senders".to_string(),
         ("", "list" | "ls" | "messages" | "message" | "msg" | "mail" | "emails" | "email" | "folders" | "folder") => {
-            "Try: cloudmail inbox (or `cloudmail threads list --folder all`)".to_string()
+            "Try: cloudmail thread list (or `cloudmail thread list --folder all`)".to_string()
         }
         ("", "read" | "show" | "get" | "view" | "cat" | "inspect") => match next_id {
             Some(id) if id.starts_with("d_") => format!("Try: cloudmail draft show {}", shell_arg(id)),
@@ -213,7 +222,7 @@ fn curated_subcommand_hint(path: &str, bad: &str, next_id: Option<&str>) -> Opti
         },
         ("", "star") => "Try: cloudmail thread star <id>".to_string(),
         ("", "unstar") => "Try: cloudmail thread unstar <id>".to_string(),
-        ("", "unread") => "Try: cloudmail inbox --unread (or `cloudmail thread unread <id>`)".to_string(),
+        ("", "unread") => "Try: cloudmail thread list --unread (or `cloudmail thread unread <id>`)".to_string(),
         ("", "markread" | "mark-read" | "seen") => "Try: cloudmail thread markread <id>".to_string(),
         ("", "unarchive") => "Try: cloudmail thread unarchive <id>".to_string(),
         ("", "find" | "query" | "grep" | "filter") => {
@@ -239,33 +248,33 @@ fn curated_subcommand_hint(path: &str, bad: &str, next_id: Option<&str>) -> Opti
             "Try: cloudmail draft create --to <email> --subject <subject> -m \"<text>\"".to_string()
         }
         ("draft", "ls" | "all") => "Try: cloudmail draft list".to_string(),
-        ("draft", "get" | "view" | "cat" | "inspect") => "Try: cloudmail draft show <draft-id>".to_string(),
+        ("draft", "read" | "get" | "view" | "cat" | "inspect") => match next_id {
+            Some(id) => format!("Try: cloudmail draft show {}", shell_arg(id)),
+            None => "Try: cloudmail draft show <draft-id>".to_string(),
+        },
         ("draft", "update" | "modify" | "set" | "patch") => {
             "Try: cloudmail draft edit <draft-id> -m \"<text>\"".to_string()
         }
         ("draft", "rm" | "remove" | "discard" | "trash") => "Try: cloudmail draft delete <draft-id> --yes".to_string(),
 
         // Nested guesses under `thread`
-        ("thread", "get" | "view" | "cat" | "inspect") => "Try: cloudmail thread read <id>".to_string(),
+        ("thread", "show" | "get" | "view" | "cat" | "inspect") => match next_id {
+            Some(id) => format!("Try: cloudmail thread read {}", shell_arg(id)),
+            None => "Try: cloudmail thread read <id>".to_string(),
+        },
         ("thread", "open") => "Try: cloudmail open <id> (or `cloudmail thread read <id>`)".to_string(),
-        ("thread", "list" | "ls") => "Try: cloudmail inbox (or `cloudmail threads list --folder all`)".to_string(),
+        ("thread", "ls") => "Try: cloudmail thread list (or `cloudmail thread list --folder all`)".to_string(),
+        ("thread", "inbox" | "sent" | "blocked" | "screener" | "all") => {
+            format!("Try: cloudmail thread list --folder {bad}")
+        }
         ("thread", "rm" | "remove" | "trash") => "Try: cloudmail thread delete <id> --yes".to_string(),
         ("thread", "mark-read" | "read-mark" | "seen") => "Try: cloudmail thread markread <id>".to_string(),
         ("thread", "reply") => "Try: cloudmail reply <id> -m \"<text>\"".to_string(),
         ("thread", "forward" | "fwd") => "Try: cloudmail forward <id> --to <email>".to_string(),
         ("thread", "label" | "tag") => "Try: cloudmail label apply <label> <id>".to_string(),
 
-        // Nested guesses under `threads`
-        ("threads", "inbox" | "archive" | "sent" | "blocked" | "screener" | "all") => {
-            format!("Try: cloudmail threads list --folder {bad}")
-        }
-        ("threads", "ls" | "show") => "Try: cloudmail threads list --folder inbox".to_string(),
-        ("threads", "read" | "get") => "Try: cloudmail thread read <id>".to_string(),
-        ("threads", "search" | "find") => "Try: cloudmail search <words>".to_string(),
-        ("threads", "delete" | "rm") => "Try: cloudmail thread delete <id> --yes".to_string(),
-
         // Nested guesses under `screener`
-        ("screener", "ls" | "show" | "pending") => "Try: cloudmail screener".to_string(),
+        ("screener", "list" | "ls" | "show" | "pending") => "Try: cloudmail screener".to_string(),
         ("screener", "allow" | "accept" | "in") => "Try: cloudmail screener approve <email>".to_string(),
         ("screener", "deny" | "reject" | "out" | "spam") => "Try: cloudmail screener block <email>".to_string(),
 
@@ -275,7 +284,10 @@ fn curated_subcommand_hint(path: &str, bad: &str, next_id: Option<&str>) -> Opti
         ("label", "rm" | "del") => "Try: cloudmail label delete <name> --yes".to_string(),
         ("label", "tag" | "attach" | "put") => "Try: cloudmail label apply <label> <thread-id>".to_string(),
         ("label", "untag" | "detach") => "Try: cloudmail label remove <label> <thread-id>".to_string(),
-        ("label", "show" | "messages") => "Try: cloudmail label threads <label>".to_string(),
+        ("label", "threads" | "show" | "messages") => match next_id {
+            Some(label) => format!("Try: cloudmail search --label {}", shell_arg(label)),
+            None => "Try: cloudmail search --label <label>".to_string(),
+        },
 
         // Nested guesses under `attachment`
         ("attachment", "ls" | "show") => "Try: cloudmail attachment list <thread-id>".to_string(),
@@ -351,13 +363,19 @@ fn curated_flag_hint(path: &str, stripped: &str, cmd_names: &[&str]) -> Option<S
         }
         ("search", "q" | "query") => Some("Pass search words positionally: `cloudmail search <words>`.".to_string()),
         ("search", "unread") => {
-            Some("`search` has no `--unread`; use `cloudmail inbox --unread` or `cloudmail threads list --folder all --unread`.".to_string())
+            Some("`search` has no `--unread`; use `cloudmail thread list --unread` or `cloudmail thread list --folder all --unread`.".to_string())
         }
-        ("inbox" | "archive" | "sent" | "blocked", "folder" | "mailbox" | "box") => {
-            Some("Use `cloudmail threads list --folder <inbox|archive|sent|screener|blocked|all>` (or `cloudmail search --to <mailbox>`).".to_string())
-        }
-        ("threads list", "mailbox" | "box") => {
+        ("thread list", "mailbox" | "box") => {
             Some("Use `--folder <inbox|archive|sent|screener|blocked|all>` (or `cloudmail search --to <mailbox>`).".to_string())
+        }
+        ("mailbox add", "take-over-route") => {
+            Some("Use `--yes` (`-y`) with `--route` (`cloudmail mailbox add <email> --route --yes`).".to_string())
+        }
+        ("setup", "take-over-routes" | "enable-routing") => {
+            Some("Use `--yes` (`-y`) (`cloudmail setup <address> --yes`).".to_string())
+        }
+        ("setup", "mailbox") => {
+            Some("Pass addresses positionally (`cloudmail setup <address[:direct]>`).".to_string())
         }
         ("draft create", "thread" | "thread-id" | "tid") => Some("Use `--reply-to <thread-id>`.".to_string()),
         ("watch", "tid" | "thread-id") => Some("Use `--thread <thread-id>`.".to_string()),
@@ -452,9 +470,16 @@ mod tests {
     #[test]
     fn unknown_root_verbs_suggest_canonical_commands() {
         for (verb, expected) in [
-            ("list", "Try: cloudmail inbox"),
-            ("messages", "Try: cloudmail inbox"),
-            ("mail", "Try: cloudmail inbox"),
+            ("inbox", "Try: cloudmail thread list"),
+            ("archive", "Try: cloudmail thread list --folder archive"),
+            ("sent", "Try: cloudmail thread list --folder sent"),
+            ("blocked", "Try: cloudmail thread list --folder blocked"),
+            ("threads", "Try: cloudmail thread list"),
+            ("starred", "Try: cloudmail search --starred"),
+            ("senders", "Try: cloudmail screener senders"),
+            ("list", "Try: cloudmail thread list"),
+            ("messages", "Try: cloudmail thread list"),
+            ("mail", "Try: cloudmail thread list"),
             ("read", "Try: cloudmail thread read <id>"),
             ("show", "Try: cloudmail thread read <id>"),
             ("delete", "Try: cloudmail thread delete <id> --yes"),
@@ -469,12 +494,28 @@ mod tests {
         assert_eq!(e.hint.as_deref(), Some("Try: cloudmail draft show d_99"));
         let e = run(&["delete", "t_123"]);
         assert_eq!(e.hint.as_deref(), Some("Try: cloudmail thread delete t_123 --yes"));
+        let e = run(&["archive", "t_123"]);
+        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail thread archive t_123"));
+        let e = run(&["thread", "show", "t_123"]);
+        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail thread read t_123"));
+        let e = run(&["draft", "read", "d_99"]);
+        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail draft show d_99"));
+        let e = run(&["screener", "list"]);
+        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail screener"));
+        let e = run(&["label", "threads", "Work"]);
+        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail search --label Work"));
     }
 
     #[test]
     fn missing_subcommand_and_nested_guesses_give_runnable_try_hints() {
-        let e = run(&["threads"]);
-        assert_eq!(e.hint.as_deref(), Some("Try: cloudmail threads list --folder inbox"));
+        let e = run(&["thread"]);
+        assert!(
+            e.hint
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("Try: cloudmail thread list"),
+            "{e:?}"
+        );
         let e = run(&["draft", "add", "--to", "a@b.com"]);
         assert!(
             e.hint
@@ -483,8 +524,8 @@ mod tests {
                 .contains("Try: cloudmail draft create --to <email> --subject <subject> -m \"<text>\""),
             "{e:?}"
         );
-        let e = run(&["inbx"]);
-        assert!(e.hint.as_deref().unwrap_or("").contains("cloudmail inbox"), "{e:?}");
+        let e = run(&["serch"]);
+        assert!(e.hint.as_deref().unwrap_or("").contains("cloudmail search"), "{e:?}");
     }
 
     #[test]
@@ -500,9 +541,23 @@ mod tests {
         assert!(hint.contains("Did you mean `--from`?"), "{hint}");
         assert!(hint.contains("Try: cloudmail search --help"), "{hint}");
 
-        let e = run(&["inbox", "--mailbox", "work"]);
+        let e = run(&["thread", "list", "--mailbox", "work"]);
         let hint = e.hint.as_deref().unwrap_or("");
-        assert!(hint.contains("cloudmail threads list --folder"), "{hint}");
-        assert!(hint.contains("Try: cloudmail inbox --help"), "{hint}");
+        assert!(hint.contains("--folder"), "{hint}");
+        assert!(hint.contains("Try: cloudmail thread list --help"), "{hint}");
+
+        for (args, expected) in [
+            (
+                &["mailbox", "add", "a@b.com", "--route", "--take-over-route"][..],
+                "--yes",
+            ),
+            (&["setup", "a@b.com", "--take-over-routes"][..], "--yes"),
+            (&["setup", "a@b.com", "--enable-routing"][..], "--yes"),
+            (&["setup", "--mailbox", "a@b.com"][..], "positionally"),
+        ] {
+            let e = run(args);
+            let hint = e.hint.as_deref().unwrap_or("");
+            assert!(hint.contains(expected) && hint.contains("Try: "), "{args:?}: {hint}");
+        }
     }
 }

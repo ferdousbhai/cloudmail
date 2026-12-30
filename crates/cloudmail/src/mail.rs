@@ -74,7 +74,7 @@ pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> CliResult {
     };
     let next_cmd = if full_page && let Some(before) = oldest {
         let mut next = format!(
-            "cloudmail threads list --folder {} --before {before} --limit {}",
+            "cloudmail thread list --folder {} --before {before} --limit {}",
             folder.as_str(),
             a.limit
         );
@@ -276,7 +276,7 @@ pub fn search(ctx: &Ctx, a: &SearchArgs) -> CliResult {
         format!("{} matching {said}", plural(threads.len(), "thread"))
     };
     let mut crumbs = thread_crumbs();
-    let next_limit = a.limit.saturating_mul(2).clamp(a.limit.saturating_add(1), 200);
+    let next_limit = a.limit.saturating_mul(2).max(a.limit.saturating_add(1));
     if full_page {
         crumbs.push(crumb(
             "more",
@@ -338,11 +338,12 @@ pub fn search(ctx: &Ctx, a: &SearchArgs) -> CliResult {
 pub fn thread(ctx: &Ctx, cmd: ThreadCommand) -> CliResult {
     let client = ctx.client()?;
     match cmd {
+        ThreadCommand::List { folder, list } => self::list(ctx, folder, &list),
         ThreadCommand::Read { id, html, mark_read } => {
             let mut detail = client.thread(&id).map_err(missing(
                 "thread",
                 &id,
-                "Try: cloudmail inbox (or `cloudmail search <words>`)",
+                "Try: cloudmail thread list (or `cloudmail search <words>`)",
             ))?;
             if mark_read && detail.thread.unread {
                 client.set_unread(&id, false)?;
@@ -512,9 +513,9 @@ pub fn confirm_with(ctx: &Ctx, yes: bool, question: &str, nothing_done: &str, tr
 
 pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>, default_limit: u32) -> CliResult {
     let client = ctx.client()?;
-    match cmd.unwrap_or(ScreenerCommand::List { limit: None }) {
-        ScreenerCommand::List { limit } => {
-            let limit = limit.unwrap_or(default_limit).max(1);
+    match cmd {
+        None => {
+            let limit = default_limit.max(1);
             let mut senders = client.screener()?;
             let total = senders.len();
             let truncated = total > limit as usize;
@@ -541,7 +542,7 @@ pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>, default_limit: u32) -> 
                 crumb("block", "cloudmail screener block <email>", "Screen a sender out"),
                 crumb(
                     "threads",
-                    "cloudmail threads list --folder screener",
+                    "cloudmail thread list --folder screener",
                     "See the waiting threads",
                 ),
             ];
@@ -583,8 +584,9 @@ pub fn screener(ctx: &Ctx, cmd: Option<ScreenerCommand>, default_limit: u32) -> 
             }
             Ok(resp)
         }
-        ScreenerCommand::Approve { emails } => decide(client, &emails, "approved"),
-        ScreenerCommand::Block { emails } => decide(client, &emails, "blocked"),
+        Some(ScreenerCommand::Approve { emails }) => decide(client, &emails, "approved"),
+        Some(ScreenerCommand::Block { emails }) => decide(client, &emails, "blocked"),
+        Some(ScreenerCommand::Senders(a)) => senders(ctx, &a),
     }
 }
 
@@ -611,7 +613,7 @@ fn decide(client: &Client, emails: &[String], status: &str) -> CliResult {
         plural(moved_total as usize, "thread")
     );
     let crumbs = if status == "approved" {
-        vec![crumb("inbox", "cloudmail inbox", "See their mail in the Inbox")]
+        vec![crumb("inbox", "cloudmail thread list", "See their mail in the Inbox")]
     } else {
         vec![crumb(
             "undo",
@@ -652,7 +654,7 @@ pub fn senders(ctx: &Ctx, a: &SendersArgs) -> CliResult {
         list.truncate(limit as usize);
     }
     let more_cmd = if truncated {
-        let mut cmd = String::from("cloudmail senders");
+        let mut cmd = String::from("cloudmail screener senders");
         if let Some(status) = a.status {
             cmd.push_str(&format!(" --status {}", status.as_str()));
         }
@@ -785,7 +787,11 @@ pub(crate) fn sent_response(resp: &cloudmail_api::SendResponse, mut summary: Str
         // The mail went out: retrying would send it twice.
         summary.push_str(&format!(" (warning: {w})"));
     }
-    let mut crumbs = vec![crumb("sent", "cloudmail sent", "List sent threads")];
+    let mut crumbs = vec![crumb(
+        "sent",
+        "cloudmail thread list --folder sent",
+        "List sent threads",
+    )];
     let ids = resp.thread_id.clone().into_iter().collect::<Vec<_>>();
     if let Some(id) = &resp.thread_id {
         crumbs.insert(
@@ -981,7 +987,7 @@ pub(crate) fn reply_request(
         let ids = s.spawn(|| client.identities());
         let detail = client
             .thread(a.thread_id)
-            .map_err(missing("thread", a.thread_id, "Try: cloudmail inbox"));
+            .map_err(missing("thread", a.thread_id, "Try: cloudmail thread list"));
         let ids = ids
             .join()
             .unwrap_or_else(|_| Err(cloudmail_api::Error::new(ErrorKind::Network, "worker thread panicked")))
@@ -1021,9 +1027,10 @@ pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> CliResult {
     let client = ctx.client()?;
     match cmd {
         AttachmentCommand::List { thread_id } => {
-            let detail = client
-                .thread(&thread_id)
-                .map_err(missing("thread", &thread_id, "Try: cloudmail inbox"))?;
+            let detail =
+                client
+                    .thread(&thread_id)
+                    .map_err(missing("thread", &thread_id, "Try: cloudmail thread list"))?;
             let atts: Vec<_> = detail
                 .messages
                 .iter()
@@ -1697,7 +1704,11 @@ pub fn bar(ctx: &Ctx, a: &BarArgs) -> CliResult {
     } else {
         parts.join(", ")
     };
-    let mut crumbs = vec![crumb("inbox", "cloudmail inbox --unread", "List unread Inbox threads")];
+    let mut crumbs = vec![crumb(
+        "inbox",
+        "cloudmail thread list --unread",
+        "List unread Inbox threads",
+    )];
     if !screener.is_empty() {
         crumbs.insert(0, crumb("screener", "cloudmail screener", "Decide on waiting senders"));
     }

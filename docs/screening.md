@@ -5,7 +5,7 @@ First-time senders do not enter your Inbox; they wait in the **Screener** for a 
 - **Yes** (`y` in app, `cloudmail screener approve <email>`): moves waiting mail to Inbox; future mail delivers straight there.
 - **No** (`n` in app, `cloudmail screener block <email>`): moves mail to Blocked (marked read), hides future mail, and never bounces. Re-approving later moves blocked mail back to Inbox as unread.
 
-Inspect waiting senders with `cloudmail screener` and decided senders with `cloudmail senders`.
+Inspect waiting senders with `cloudmail screener` and decided senders with `cloudmail screener senders`.
 
 ## Who bypasses the Screener
 

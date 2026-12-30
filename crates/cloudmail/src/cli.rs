@@ -47,33 +47,17 @@ pub enum Command {
     /// Show configuration, worker health and mailbox counts
     Status,
 
-    /// List threads in the Inbox
-    Inbox(ListArgs),
-    /// List archived threads
-    Archive(ListArgs),
-    /// List threads you have sent mail in
-    Sent(ListArgs),
-    /// List threads from blocked senders
-    Blocked(ListArgs),
-    /// List threads in any folder
+    /// List, read or change threads
     #[command(subcommand)]
-    Threads(ThreadsCommand),
+    Thread(ThreadCommand),
     /// Search every folder except blocked, by words and refinements (--from, --date, --attachment, --label, …)
     Search(SearchArgs),
-    /// List starred threads
-    Starred(StarredArgs),
     /// Your labels: list, create, rename, recolour and delete them; put them on threads and take them off
     #[command(subcommand)]
     Label(LabelCommand),
 
-    /// Read or change one or more threads
-    #[command(subcommand)]
-    Thread(ThreadCommand),
-
-    /// List senders waiting in the Screener, or screen them in or out
+    /// List senders waiting in the Screener, screen them in or out, or list decided senders
     Screener(ScreenerArgs),
-    /// List everyone you've screened in or out
-    Senders(SendersArgs),
 
     /// Write and send a new message
     Compose(ComposeArgs),
@@ -179,17 +163,6 @@ pub struct ListArgs {
     pub unread: bool,
 }
 
-#[derive(Subcommand, Debug)]
-pub enum ThreadsCommand {
-    /// List threads in a folder
-    List {
-        #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
-        folder: Folder,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-}
-
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folder {
     Inbox,
@@ -261,16 +234,6 @@ pub struct SearchArgs {
     pub limit: u32,
 }
 
-#[derive(Args, Debug)]
-pub struct StarredArgs {
-    /// Maximum number of threads
-    #[arg(long, short = 'n', default_value_t = 25)]
-    pub limit: u32,
-    /// Only threads with activity before this time (Unix ms; use a previous last_at to page)
-    #[arg(long)]
-    pub before: Option<i64>,
-}
-
 #[derive(Subcommand, Debug)]
 pub enum LabelCommand {
     /// List your labels, with how many threads each is on
@@ -321,17 +284,6 @@ pub enum LabelCommand {
         /// Thread IDs (t_…)
         #[arg(required = true, num_args = 1..)]
         threads: Vec<String>,
-    },
-    /// List the threads with a label
-    Threads {
-        /// The label (its name or ID)
-        label: String,
-        /// Maximum number of threads
-        #[arg(long, short = 'n', default_value_t = 25)]
-        limit: u32,
-        /// Only threads with activity before this time (Unix ms; use a previous last_at to page)
-        #[arg(long)]
-        before: Option<i64>,
     },
 }
 
@@ -386,8 +338,14 @@ impl AttachmentKind {
 
 #[derive(Subcommand, Debug)]
 pub enum ThreadCommand {
+    /// List threads in a folder (default: inbox)
+    List {
+        #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
+        folder: Folder,
+        #[command(flatten)]
+        list: ListArgs,
+    },
     /// Show every message in a thread (does not mark it read unless --mark-read)
-    #[command(alias = "show")]
     Read {
         /// Thread ID (t_…)
         id: String,
@@ -449,12 +407,6 @@ pub struct ScreenerArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ScreenerCommand {
-    /// List senders waiting to be screened (the default)
-    List {
-        /// Maximum number of waiting senders
-        #[arg(long, short = 'n')]
-        limit: Option<u32>,
-    },
     /// Screen senders in: their mail moves to the Inbox, future mail goes straight there
     Approve {
         /// Their addresses
@@ -467,6 +419,8 @@ pub enum ScreenerCommand {
         #[arg(required = true, num_args = 1..)]
         emails: Vec<String>,
     },
+    /// List everyone you've screened in or out
+    Senders(SendersArgs),
 }
 
 #[derive(Args, Debug)]
@@ -602,7 +556,6 @@ pub enum DraftCommand {
         cursor: Option<String>,
     },
     /// Show a draft whole: who it is to, its text and its files
-    #[command(alias = "read")]
     Show {
         /// Draft ID (d_…)
         id: String,
@@ -843,7 +796,7 @@ pub struct RouteArgs {
     pub route: bool,
     /// Don't ask before moving the domain's mail (MX) to Cloudflare or replacing a rule that sends
     /// this address elsewhere (with --route)
-    #[arg(long, short = 'y', alias = "take-over-route", requires = "route")]
+    #[arg(long, short = 'y', requires = "route")]
     pub yes: bool,
     /// Worker directory holding install.json (with --route)
     #[arg(long, hide = true)]
@@ -1141,7 +1094,7 @@ pub struct SetupArgs {
     pub forward_to: Option<String>,
     /// Don't ask: move domains that receive mail elsewhere to Cloudflare (replaces their MX records)
     /// and replace routing rules that send these addresses elsewhere
-    #[arg(long, short = 'y', alias = "take-over-routes", alias = "enable-routing")]
+    #[arg(long, short = 'y')]
     pub yes: bool,
     /// Cloudflare account ID, when your login has more than one
     #[arg(long, env = "CLOUDFLARE_ACCOUNT_ID", value_name = "ID")]
@@ -1152,9 +1105,6 @@ pub struct SetupArgs {
     /// Regenerate install.json and the local config, rotating the worker's API token (signs out the machine that held it; a second machine needs no --force, it gets a token of its own)
     #[arg(long)]
     pub force: bool,
-    /// Same as the ADDRESS arguments (older spelling)
-    #[arg(long = "mailbox", value_name = "ADDRESS[:direct]", hide = true)]
-    pub mailbox_flags: Vec<String>,
     /// Name for the worker, D1 database and R2 bucket
     #[arg(long, default_value = "cloudmail", hide = true)]
     pub name: String,

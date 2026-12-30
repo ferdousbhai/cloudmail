@@ -15,13 +15,13 @@ Start: `cloudmail status --json` (`healthy: true` -> ready; `not_configured` -> 
 | Task | Command (`--limit N` defaults to 25) |
 |---|---|
 | Status / mailboxes | `cloudmail status --json` · `cloudmail mailbox list --json` |
-| List mail | `cloudmail inbox [--unread] [--before MS]` · `cloudmail archive\|sent\|blocked\|starred` · `cloudmail threads list --folder all\|screener\|inbox\|archive\|sent\|blocked` |
+| List mail | `cloudmail thread list [--folder inbox\|archive\|sent\|blocked\|screener\|all] [--unread] [--before MS]` · `cloudmail search --starred` · `cloudmail search --label L` |
 | Search (ALL flags) | `cloudmail search [words] [--from W] [--to W] [--subject W] [--exact P] [--any W] [--none W] [--date last_7_days\|last_30_days\|last_90_days\|YYYY] [--since MS] [--before MS] [--in inbox\|archive\|sent] [--attachment any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files] [--starred] [--label L] [--limit N]` |
 | Thread | `cloudmail thread read <tid> [--mark-read]` · `cloudmail thread archive\|unarchive\|markread\|unread\|star\|unstar <tid>...` · `cloudmail thread delete <tid>... --yes` |
-| Screener / senders | `cloudmail screener` · `cloudmail screener approve\|block <email>...` · `cloudmail senders [--status approved\|blocked] [--search S]` |
+| Screener / senders | `cloudmail screener` · `cloudmail screener approve\|block <email>...` · `cloudmail screener senders [--status approved\|blocked] [--search S]` |
 | Drafts (default!) | `cloudmail draft create --to E --subject S -m "…" [--from A] [--attach F]` · `cloudmail draft create --reply-to <tid> -m "…" [--all]` · `cloudmail draft list [--cursor C]` · `cloudmail draft show\|edit\|send <did>` · `cloudmail draft delete <did>... --yes` |
 | Reply / fwd / send | `cloudmail reply <tid> -m "…" [--all] [--dry-run]` · `cloudmail forward <tid>\|<mid> --to E [-m "…"] [--all] [--draft]` · `cloudmail compose --to E --subject S -m "…" [--from A] [--dry-run]` |
-| Labels / files / app | `cloudmail label list\|create\|rename\|color\|apply\|remove\|threads\|delete` · `cloudmail attachment list <tid>` · `cloudmail attachment save <aid> -o DIR` · `cloudmail open <tid>\|<did>` |
+| Labels / files / app | `cloudmail label list\|create\|rename\|color\|apply\|remove\|delete` · `cloudmail attachment list <tid>` · `cloudmail attachment save <aid> -o DIR` · `cloudmail open <tid>\|<did>` |
 | Import mail | `cloudmail import <path>... [--dry-run] [--folder auto\|archive\|inbox] [--user U] [--include-spam] [--include-trash] [--no-labels] [--no-approve-sent] [--concurrency N]` |
 | Watch replies | `cloudmail watch --folder all --thread <tid> --since <ms> --exit-on-first --timeout 2h` |
 

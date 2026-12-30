@@ -164,8 +164,8 @@ Required `CLOUDFLARE_API_TOKEN` permissions (*My Profile › API Tokens*):
 
 ```sh
 cloudmail open [t_…|d_…]                      # desktop app, or jump to a thread/draft
-cloudmail screener                            # list waiting senders; approve/block <email>
-cloudmail inbox --unread                      # also: archive, sent, blocked, starred
+cloudmail screener                            # list waiting senders; approve/block <email>; senders
+cloudmail thread list --unread                # --folder inbox|archive|sent|blocked|screener|all
 cloudmail thread read <id>                    # --mark-read, --markdown, --html
 cloudmail reply <id> -m "Sounds good."        # --all, --attach, --dry-run
 cloudmail forward <id> --to a@x.com -m "FYI"  # latest msg + files; --all for whole thread; --draft

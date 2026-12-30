@@ -1284,7 +1284,7 @@ fn refuse_invited_user() -> CliResult<()> {
 
 /// `run` with the existing config passed in, so tests never read the user's own.
 fn run_with_config(args: &SetupArgs, interactive: bool, existing_cfg: Option<config::FileConfig>) -> CliResult {
-    let mut specs: Vec<String> = args.mailboxes.iter().chain(&args.mailbox_flags).cloned().collect();
+    let mut specs: Vec<String> = args.mailboxes.clone();
     let first_time = existing_cfg.as_ref().and_then(|c| c.api_url.as_ref()).is_none();
     if specs.is_empty() && first_time {
         if !interactive || args.dry_run {
@@ -1687,7 +1687,7 @@ fn run_with_config(args: &SetupArgs, interactive: bool, existing_cfg: Option<con
     }
     human.push_str(&summary);
     if !args.dry_run {
-        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail inbox`.");
+        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail thread list`.");
     }
     Ok(Response::new(
         json!({ "dry_run": args.dry_run, "worker": worker_name, "account": account, "url": url, "steps": w.steps, "routes": routes }),
@@ -1990,8 +1990,7 @@ mod tests {
         SetupArgs {
             worker_dir: Some(dir.to_path_buf()),
             name: "cloudmail".into(),
-            mailboxes: vec!["hi@example.com".into()],
-            mailbox_flags: vec!["support@example.com:direct".into()],
+            mailboxes: vec!["hi@example.com".into(), "support@example.com:direct".into()],
             yes: true,
             account: None,
             forward_to: Some("me@elsewhere.com".into()),

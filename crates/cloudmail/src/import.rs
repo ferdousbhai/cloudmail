@@ -1497,8 +1497,12 @@ fn run_live(ctx: &Ctx, client: &Client, inputs: &[InputFile], opts: &ImportOptio
 
     let mut crumbs = Vec::new();
     if report.imported > 0 {
-        crumbs.push(crumb("inbox", "cloudmail inbox", "List Inbox threads"));
-        crumbs.push(crumb("archive", "cloudmail archive", "List archived threads"));
+        crumbs.push(crumb("inbox", "cloudmail thread list", "List Inbox threads"));
+        crumbs.push(crumb(
+            "archive",
+            "cloudmail thread list --folder archive",
+            "List archived threads",
+        ));
         if opts.preserve_labels {
             crumbs.push(crumb("labels", "cloudmail label list", "List imported labels"));
         }

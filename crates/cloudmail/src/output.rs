@@ -392,7 +392,7 @@ pub fn json_safe(json: &str) -> Cow<'_, str> {
 
 fn write_line(text: &str) {
     if !text.is_empty() {
-        // Ignore EPIPE (e.g. `cloudmail inbox | head`).
+        // Ignore EPIPE (e.g. `cloudmail thread list | head`).
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text.as_bytes()).and_then(|()| out.write_all(b"\n"));
     }
@@ -493,7 +493,9 @@ impl From<ApiError> for CliError {
             ),
             ErrorKind::NotFound => (
                 Kind::NotFound,
-                Some("Try: cloudmail inbox (or `cloudmail draft list` / `cloudmail label list` to verify the ID)"),
+                Some(
+                    "Try: cloudmail thread list (or `cloudmail draft list` / `cloudmail label list` to verify the ID)",
+                ),
             ),
             ErrorKind::BadRequest => (Kind::Usage, None),
             ErrorKind::Network => (

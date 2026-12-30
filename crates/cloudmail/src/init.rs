@@ -46,7 +46,6 @@ fn setup_args(args: &InitArgs, mailboxes: Vec<String>) -> SetupArgs {
         account: args.account.clone(),
         dry_run: false,
         force: false,
-        mailbox_flags: Vec::new(),
         name: "cloudmail".into(),
         worker_dir: None,
         cf: "npx cf".into(),
@@ -114,7 +113,7 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> CliResult {
 
     let mut crumbs: Vec<Breadcrumb> = Vec::new();
     if worker {
-        crumbs.push(crumb("inbox", "cloudmail inbox", "Your Inbox"));
+        crumbs.push(crumb("inbox", "cloudmail thread list", "Your Inbox"));
         crumbs.push(crumb(
             "screener",
             "cloudmail screener",
@@ -143,7 +142,7 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> CliResult {
     }
     human.push_str(&format!("\n{summary}."));
     if worker {
-        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail inbox`.");
+        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail thread list`.");
     } else {
         human.push_str("\nRun `cloudmail init` again whenever you're ready.");
     }

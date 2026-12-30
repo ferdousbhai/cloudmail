@@ -328,9 +328,9 @@ fn requests(m: &Mock) -> Vec<Req> {
 }
 
 #[test]
-fn inbox_envelope_and_selectors() {
+fn thread_list_envelope_and_selectors() {
     let m = mock(default_handler);
-    let o = cloudmail(&m, &["inbox"], None);
+    let o = cloudmail(&m, &["thread", "list"], None);
     assert!(o.status.success());
     let v = json_out(&o);
     assert_eq!(v["ok"], true);
@@ -344,9 +344,9 @@ fn inbox_envelope_and_selectors() {
             .any(|b| b["command"] == "cloudmail thread read <thread-id>")
     );
 
-    let o = cloudmail(&m, &["inbox", "--ids-only"], None);
+    let o = cloudmail(&m, &["thread", "list", "--ids-only"], None);
     assert_eq!(String::from_utf8_lossy(&o.stdout), "t_1\nt_2\n");
-    let o = cloudmail(&m, &["inbox", "--count"], None);
+    let o = cloudmail(&m, &["thread", "list", "--count"], None);
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "2");
     assert!(
         requests(&m)
@@ -366,19 +366,19 @@ fn a_thread_with_a_draft_waiting_says_so() {
         }
         default_handler(r)
     });
-    let v = json_out(&cloudmail(&m, &["inbox"], None));
+    let v = json_out(&cloudmail(&m, &["thread", "list"], None));
     assert_eq!(
         (&v["data"][0]["has_draft"], &v["data"][1]["has_draft"]),
         (&json!(true), &json!(false))
     );
-    let text = String::from_utf8(cloudmail(&m, &["inbox", "--styled"], None).stdout).unwrap();
+    let text = String::from_utf8(cloudmail(&m, &["thread", "list", "--styled"], None).stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert!(
         lines[0].contains("Subject t_1") && lines[0].contains("✎ draft"),
         "{text}"
     );
     assert!(!lines[1].contains("draft"), "{text}");
-    let table = String::from_utf8(cloudmail(&m, &["inbox", "--markdown"], None).stdout).unwrap();
+    let table = String::from_utf8(cloudmail(&m, &["thread", "list", "--markdown"], None).stdout).unwrap();
     assert!(table.contains("**Subject t\\_1** (draft waiting)"), "{table}");
 }
 
@@ -1069,7 +1069,7 @@ fn unread_is_filtered_by_the_worker_and_kept_in_the_next_page_hint() {
     });
     let v = json_out(&cloudmail(
         &m,
-        &["inbox", "--unread", "--limit", "2", "--since", "5"],
+        &["thread", "list", "--unread", "--limit", "2", "--since", "5"],
         None,
     ));
     let path = requests(&m)
@@ -1522,7 +1522,7 @@ fn errors_exit_one_on_stderr_with_their_kind() {
     assert_fails!(o, "not_found");
     assert_eq!(json_out(&o)["error"]["message"], "no thread t_nope");
 
-    let o = cloudmail_env(&m, &["inbox"], None, &[("CLOUDMAIL_API_TOKEN", Some("wrong"))]);
+    let o = cloudmail_env(&m, &["thread", "list"], None, &[("CLOUDMAIL_API_TOKEN", Some("wrong"))]);
     assert_fails!(o, "auth");
     assert_eq!(json_out(&o)["error"]["code"], "unauthorized");
 
@@ -1552,14 +1552,14 @@ fn errors_exit_one_on_stderr_with_their_kind() {
     );
     assert_eq!(v["meta"]["warnings"][0]["code"], "not_configured");
 
-    let o = cloudmail(&m, &["inbox", "--nope"], None);
+    let o = cloudmail(&m, &["thread", "list", "--nope"], None);
     assert_fails!(o, "usage");
     assert_eq!(json_out(&o)["error"]["code"], "usage");
 
     // For a person (--styled) the same failures are a line of text on stderr, and still exit 1, never 2 or 4.
     for args in [
         &["thread", "read", "t_nope", "--styled"][..],
-        &["inbox", "--nope", "--styled"],
+        &["thread", "list", "--nope", "--styled"],
     ] {
         let o = cloudmail(&m, args, None);
         assert_eq!(o.status.code(), Some(1), "{args:?}");
@@ -1579,9 +1579,10 @@ fn self_documentation() {
         .map(|c| c["command"].as_str().unwrap())
         .collect();
     for c in [
-        "cloudmail inbox",
+        "cloudmail thread list",
         "cloudmail thread read",
         "cloudmail screener approve",
+        "cloudmail screener senders",
         "cloudmail reply",
         "cloudmail watch",
         "cloudmail setup",
@@ -1788,7 +1789,7 @@ fn init_reports_what_is_set_up_and_what_is_next() {
     let v = json_out(&cloudmail(&m, &["init"], None));
     assert_eq!(v["ok"], true);
     assert_eq!(v["data"], json!({ "worker": true, "steps": [] }));
-    assert_eq!(v["breadcrumbs"][0]["command"], "cloudmail inbox");
+    assert_eq!(v["breadcrumbs"][0]["command"], "cloudmail thread list");
 
     // No worker yet: how to get one.
     let o = cloudmail_env(
@@ -1829,7 +1830,7 @@ fn senders_lists_every_decision() {
             .map(|d| d["email"].as_str().unwrap().to_string())
             .collect()
     };
-    let v = json_out(&cloudmail(&m, &["senders"], None));
+    let v = json_out(&cloudmail(&m, &["screener", "senders"], None));
     assert_eq!(
         emails(&v),
         ["joe@x.com", "ana@example.net", "bob@example.com"],
@@ -1840,11 +1841,11 @@ fn senders_lists_every_decision() {
         v["data"][0],
         json!({ "email": "joe@x.com", "name": "Joe", "status": "blocked", "decided_at": 5 })
     );
-    let v = json_out(&cloudmail(&m, &["senders", "--search", "JOE"], None));
+    let v = json_out(&cloudmail(&m, &["screener", "senders", "--search", "JOE"], None));
     assert_eq!(emails(&v), ["joe@x.com"]);
     let v = json_out(&cloudmail(
         &m,
-        &["senders", "--status", "approved", "--search", "example.net"],
+        &["screener", "senders", "--status", "approved", "--search", "example.net"],
         None,
     ));
     assert_eq!(emails(&v), ["ana@example.net"]);
@@ -2084,7 +2085,7 @@ fn secrets_live_in_the_keyring() {
             ],
         )
     };
-    let o = run(&["inbox"], None, &bus.address);
+    let o = run(&["thread", "list"], None, &bus.address);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert_eq!(
         support::secret(&keyring, "api_token").as_deref(),
@@ -2093,7 +2094,7 @@ fn secrets_live_in_the_keyring() {
     );
     assert!(!std::fs::read_to_string(&cfg).unwrap().contains("api_token"));
     assert!(
-        run(&["inbox"], None, &bus.address).status.success(),
+        run(&["thread", "list"], None, &bus.address).status.success(),
         "and is read from there"
     );
 
@@ -2109,7 +2110,7 @@ fn secrets_live_in_the_keyring() {
 
     // No Secret Service: a clear error, never a file.
     let lonely = support::Bus::start(&home.join("lonely-bus"));
-    let o = run(&["inbox"], None, &lonely.address);
+    let o = run(&["thread", "list"], None, &lonely.address);
     assert_fails!(o, "auth");
     let v = json_out(&o);
     assert_eq!(v["error"]["code"], "not_configured");
@@ -2146,13 +2147,13 @@ fn secrets_live_in_the_keyring() {
             ],
         )
     };
-    let o = run(&["inbox"], None, kc.path_str());
+    let o = run(&["thread", "list"], None, kc.path_str());
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!std::fs::read_to_string(&cfg).unwrap().contains("api_token"));
     let shown = json_out(&run(&["config", "show", "--show-token"], None, kc.path_str()));
     assert_eq!(shown["data"]["api_token"], "test-token", "{shown}");
     assert!(
-        run(&["inbox"], None, kc.path_str()).status.success(),
+        run(&["thread", "list"], None, kc.path_str()).status.success(),
         "and is read from macOS Keychain"
     );
 
@@ -2168,7 +2169,7 @@ fn secrets_live_in_the_keyring() {
     assert!(!std::fs::read_to_string(&cfg).unwrap().contains("rotated-stdin"));
 
     // Missing keychain fails closed with a clear keyring error (never a plaintext fallback).
-    let o = run(&["inbox"], None, NO_KEYCHAIN);
+    let o = run(&["thread", "list"], None, NO_KEYCHAIN);
     assert_fails!(o, "auth");
     let v = json_out(&o);
     assert_eq!(v["error"]["code"], "not_configured");
@@ -2300,7 +2301,7 @@ fn an_older_worker_says_it_needs_updating() {
 #[test]
 fn markdown_is_a_table_for_a_list_and_a_document_for_a_thread() {
     let m = mock(default_handler);
-    for args in [&["inbox", "--markdown"][..], &["search", "x", "--markdown"]] {
+    for args in [&["thread", "list", "--markdown"][..], &["search", "x", "--markdown"]] {
         let o = cloudmail(&m, args, None);
         assert!(o.status.success());
         let out = String::from_utf8_lossy(&o.stdout).to_string();
@@ -2470,7 +2471,12 @@ fn every_id_a_command_says_is_one_open_takes() {
     ];
     let o = cloudmail(&m, &["draft", "create", "--to", "al@b.com", "-m", "Soon."], None);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    for shown in [&["inbox"][..], &["archive"], &["sent"], &["draft", "list"]] {
+    for shown in [
+        &["thread", "list"][..],
+        &["thread", "list", "--folder", "archive"],
+        &["thread", "list", "--folder", "sent"],
+        &["draft", "list"],
+    ] {
         let o = cloudmail_env(&m, shown, None, &env);
         assert!(o.status.success(), "{shown:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
@@ -3263,11 +3269,11 @@ fn stars_and_labels_reach_the_worker() {
     );
 
     // Starred and labelled threads are refined searches: each says what it asked.
-    let v = json_out(&cloudmail(&m, &["starred"], None));
+    let v = json_out(&cloudmail(&m, &["search", "--starred"], None));
     assert_eq!(ids(&v), ["t_1"]);
     assert_eq!(v["data"][0]["starred"], true);
     assert_eq!(v["data"][0]["labels"][0]["name"], "Travel");
-    let v = json_out(&cloudmail(&m, &["label", "threads", "Travel"], None));
+    let v = json_out(&cloudmail(&m, &["search", "--label", "Travel"], None));
     assert_eq!(ids(&v), ["t_1"]);
     json_out(&cloudmail(&m, &["search", "--starred", "--label", "Tax 2026"], None));
     let asked: Vec<String> = requests(&m)
@@ -3279,7 +3285,7 @@ fn stars_and_labels_reach_the_worker() {
     assert!(asked[1].contains("&label=Travel"), "{asked:?}");
     assert!(asked[2].contains("&starred=1&label=Tax%202026"), "{asked:?}");
     // A human list marks the star and names the labels.
-    let o = cloudmail(&m, &["starred", "--styled"], None);
+    let o = cloudmail(&m, &["search", "--starred", "--styled"], None);
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.contains('★') && text.contains("[Travel] Subject t_1"), "{text}");
 
@@ -3414,7 +3420,10 @@ fn a_worker_without_labels_or_forwarding_says_it_needs_updating() {
             .any(|r| r.method == "DELETE" && r.path == "/api/drafts/d_old")
     );
     // Before refinements too: a search for starred threads is refused, not answered with everything.
-    assert_fails!(cloudmail(&mock(older_worker), &["starred"], None), "unavailable");
+    assert_fails!(
+        cloudmail(&mock(older_worker), &["search", "--starred"], None),
+        "unavailable"
+    );
 }
 
 #[test]
@@ -3554,7 +3563,7 @@ fn listing_starred_and_labelled_threads_auto_page_past_200_and_emit_more_breadcr
     });
 
     // Asking for 250 threads pages across the worker's 200 cap and emits a "more" breadcrumb because 250 == limit.
-    let v = json_out(&cloudmail(&m, &["inbox", "--limit", "250"], None));
+    let v = json_out(&cloudmail(&m, &["thread", "list", "--limit", "250"], None));
     assert_eq!(v["data"].as_array().unwrap().len(), 250);
     let more = v["breadcrumbs"]
         .as_array()
@@ -3564,11 +3573,11 @@ fn listing_starred_and_labelled_threads_auto_page_past_200_and_emit_more_breadcr
         .expect("full 250-item page should emit more breadcrumb");
     assert_eq!(
         more["command"],
-        "cloudmail threads list --folder inbox --before 11000 --limit 250"
+        "cloudmail thread list --folder inbox --before 11000 --limit 250"
     );
 
     // Asking for 300 when only 260 exist pages twice (200 + 60), returns all 260, and omits "more".
-    let v = json_out(&cloudmail(&m, &["inbox", "--limit", "300"], None));
+    let v = json_out(&cloudmail(&m, &["thread", "list", "--limit", "300"], None));
     assert_eq!(v["data"].as_array().unwrap().len(), 260);
     assert!(
         !v["breadcrumbs"]
@@ -3578,54 +3587,25 @@ fn listing_starred_and_labelled_threads_auto_page_past_200_and_emit_more_breadcr
             .any(|b| b["action"] == "more")
     );
 
-    // Starred supports --before cursor, auto-pages past 200, and emits a "more" breadcrumb on full pages.
-    let v = json_out(&cloudmail(&m, &["starred", "--limit", "2", "--before", "260000"], None));
-    assert_eq!(ids(&v), ["t_1", "t_2"]);
-    let more = v["breadcrumbs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["action"] == "more")
-        .expect("full starred page should emit more breadcrumb");
-    assert_eq!(more["command"], "cloudmail starred --before 258000 --limit 2");
-    let last_req = requests(&m).last().unwrap().path.clone();
-    assert!(
-        last_req.contains("&before=260000") && !last_req.contains("date_before"),
-        "{last_req}"
-    );
-
-    let v = json_out(&cloudmail(&m, &["starred", "--limit", "250"], None));
+    // Starred and label searches auto-page past 200 and emit a "more" breadcrumb on full pages.
+    let v = json_out(&cloudmail(&m, &["search", "--starred", "--limit", "250"], None));
     assert_eq!(v["data"].as_array().unwrap().len(), 250);
     assert!(
         v["breadcrumbs"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|b| b["action"] == "more" && b["command"] == "cloudmail starred --before 11000 --limit 250")
+            .any(|b| b["action"] == "more" && b["command"] == "cloudmail search --starred --limit 500")
     );
 
-    // Label threads supports --before cursor, auto-pages past 200, and emits a "more" breadcrumb on full pages.
     let v = json_out(&cloudmail(
         &m,
-        &["label", "threads", "Work 2026", "--limit", "2", "--before", "260000"],
+        &["search", "--label", "Work 2026", "--limit", "250"],
         None,
     ));
-    assert_eq!(ids(&v), ["t_1", "t_2"]);
-    let more = v["breadcrumbs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["action"] == "more")
-        .expect("full label threads page should emit more breadcrumb");
-    assert_eq!(
-        more["command"],
-        "cloudmail label threads 'Work 2026' --before 258000 --limit 2"
-    );
+    assert_eq!(v["data"].as_array().unwrap().len(), 250);
     let last_req = requests(&m).last().unwrap().path.clone();
-    assert!(
-        last_req.contains("&before=260000") && last_req.contains("&label=Work%202026"),
-        "{last_req}"
-    );
+    assert!(last_req.contains("&label=Work%202026"), "{last_req}");
 }
 
 #[test]
@@ -4209,19 +4189,37 @@ fn send_draft_file_validates_previews_dispatches_and_cleans_up() {
 fn self_healing_cli_errors_in_machine_and_human_modes() {
     let m = mock(default_handler);
 
-    // Unknown verbs, nested verbs, missing subcommands, and unknown flags give runnable `Try:` hints in BOTH modes.
+    // Unknown verbs, removed forms, missing subcommands, and unknown flags give runnable `Try:` hints in BOTH modes.
     let cases: &[(&[&str], &str)] = &[
-        (&["list"], "Try: cloudmail inbox"),
-        (&["messages"], "Try: cloudmail inbox"),
-        (&["mail"], "Try: cloudmail inbox"),
+        (&["inbox"], "Try: cloudmail thread list"),
+        (&["archive"], "Try: cloudmail thread list --folder archive"),
+        (&["sent"], "Try: cloudmail thread list --folder sent"),
+        (&["blocked"], "Try: cloudmail thread list --folder blocked"),
+        (&["threads"], "Try: cloudmail thread list"),
+        (&["threads", "list"], "Try: cloudmail thread list"),
+        (&["starred"], "Try: cloudmail search --starred"),
+        (&["senders"], "Try: cloudmail screener senders"),
+        (&["screener", "list"], "Try: cloudmail screener"),
+        (&["thread", "show", "t_1"], "Try: cloudmail thread read t_1"),
+        (&["draft", "read", "d_7"], "Try: cloudmail draft show d_7"),
+        (&["label", "threads", "Work"], "Try: cloudmail search --label Work"),
+        (&["mailbox", "add", "a@b.com", "--route", "--take-over-route"], "--yes"),
+        (&["setup", "a@b.com", "--take-over-routes"], "--yes"),
+        (&["setup", "a@b.com", "--enable-routing"], "--yes"),
+        (&["setup", "--mailbox", "a@b.com"], "positionally"),
+        (&["list"], "Try: cloudmail thread list"),
+        (&["messages"], "Try: cloudmail thread list"),
+        (&["mail"], "Try: cloudmail thread list"),
         (&["read", "t_1"], "Try: cloudmail thread read t_1"),
         (&["show", "d_7"], "Try: cloudmail draft show d_7"),
         (&["delete", "t_1"], "Try: cloudmail thread delete t_1 --yes"),
-        (&["threads"], "Try: cloudmail threads list --folder inbox"),
-        (&["thread"], "Try: cloudmail thread read <id>"),
+        (&["thread"], "Try: cloudmail thread list"),
         (&["draft", "add", "--to", "a@b.com"], "Try: cloudmail draft create"),
         (&["screener", "allow", "a@b.com"], "Try: cloudmail screener approve"),
-        (&["inbox", "--mailbox", "work"], "Try: cloudmail inbox --help"),
+        (
+            &["thread", "list", "--mailbox", "work"],
+            "Try: cloudmail thread list --help",
+        ),
         (&["search", "--revenue", "100"], "not supported on `cloudmail search`"),
         (&["search", "--revenue", "100"], "Try: cloudmail search --help"),
         (&["search", "--form", "alice@x.com"], "Did you mean `--from`?"),
@@ -4254,11 +4252,6 @@ fn self_healing_cli_errors_in_machine_and_human_modes() {
         assert!(!stderr.contains('\x1b'), "styled {args:?} leaked ANSI: {stderr:?}");
     }
 
-    // Safe read-only forgiveness: `thread show` and `draft read` work without polluting `--help` or `commands --json`.
-    let o = cloudmail(&m, &["thread", "show", "t_1"], None);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(json_out(&o)["data"]["thread"]["id"], "t_1");
-
     let cmds = json_out(&cloudmail(&m, &["commands"], None));
     let names: Vec<&str> = cmds["data"]["commands"]
         .as_array()
@@ -4266,8 +4259,21 @@ fn self_healing_cli_errors_in_machine_and_human_modes() {
         .iter()
         .filter_map(|c| c["command"].as_str())
         .collect();
-    assert!(!names.contains(&"cloudmail thread show"));
-    assert!(!names.contains(&"cloudmail draft read"));
+    for removed in [
+        "cloudmail inbox",
+        "cloudmail archive",
+        "cloudmail sent",
+        "cloudmail blocked",
+        "cloudmail threads",
+        "cloudmail starred",
+        "cloudmail senders",
+        "cloudmail screener list",
+        "cloudmail label threads",
+        "cloudmail thread show",
+        "cloudmail draft read",
+    ] {
+        assert!(!names.contains(&removed), "unexpected removed command {removed}");
+    }
 }
 
 #[test]
@@ -4344,7 +4350,7 @@ fn confirmation_errors_plainly_state_nothing_changed_with_try_hint() {
         json_out(&o)["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("Try: cloudmail inbox")
+            .contains("Try: cloudmail thread list")
     );
 }
 
@@ -4383,20 +4389,21 @@ fn bounded_defaults_emit_truncation_cues_across_drafts_screener_senders_and_sear
     assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
 
     // Senders defaults to 25 and shows `showing 25 of 30`.
-    let v = json_out(&cloudmail(&m, &["senders"], None));
+    let v = json_out(&cloudmail(&m, &["screener", "senders"], None));
     assert_eq!(v["data"].as_array().unwrap().len(), 25);
     assert_eq!(v["meta"]["total"], 30);
     assert_eq!(v["meta"]["truncated"], true);
     assert!(v["summary"].as_str().unwrap().contains("showing 25 of 30"), "{v}");
-    let styled = String::from_utf8(cloudmail(&m, &["senders", "--styled"], None).stdout).unwrap();
+    let styled = String::from_utf8(cloudmail(&m, &["screener", "senders", "--styled"], None).stdout).unwrap();
     assert!(styled.contains("Showing 25 of 30 senders."), "{styled}");
     assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
 
-    // Inbox and search with `--limit 1` emit `meta.has_more`, `more` breadcrumb, and truncation footer.
-    let v = json_out(&cloudmail(&m, &["inbox", "--limit", "1"], None));
+    // Thread list and search with `--limit 1` emit `meta.has_more`, `more` breadcrumb, and truncation footer.
+    let v = json_out(&cloudmail(&m, &["thread", "list", "--limit", "1"], None));
     assert_eq!(v["meta"]["has_more"], true);
     assert_eq!(v["meta"]["limit"], 1);
-    let styled = String::from_utf8(cloudmail(&m, &["inbox", "--limit", "1", "--styled"], None).stdout).unwrap();
+    let styled =
+        String::from_utf8(cloudmail(&m, &["thread", "list", "--limit", "1", "--styled"], None).stdout).unwrap();
     assert!(
         styled.contains("Showing 1 (limit 1, more available). Next:"),
         "{styled}"
@@ -4439,9 +4446,8 @@ fn bounded_defaults_emit_truncation_cues_across_drafts_screener_senders_and_sear
     );
     assert!(!styled.contains('\x1b'), "ANSI leaked: {styled:?}");
 
-    // Safe read-only forgiveness: `draft read <did>` works.
     let first_id = v["data"][0]["id"].as_str().unwrap().to_string();
-    let o = cloudmail(&dm, &["draft", "read", &first_id], None);
+    let o = cloudmail(&dm, &["draft", "show", &first_id], None);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(json_out(&o)["data"]["id"], first_id);
 }
@@ -4461,16 +4467,19 @@ fn empty_states_are_explicit_and_never_silent_or_ansi_polluted() {
     });
 
     let cases: &[(&[&str], &str)] = &[
-        (&["inbox"], "No threads in inbox (0)."),
-        (&["inbox", "--unread"], "No unread threads in inbox (0)."),
+        (&["thread", "list"], "No threads in inbox (0)."),
+        (&["thread", "list", "--unread"], "No unread threads in inbox (0)."),
         (&["search", "nonexistent"], "No matching threads (0)"),
-        (&["starred"], "No starred threads (0)."),
+        (&["search", "--starred"], "No matching threads (0)"),
         (&["label", "list"], "No labels (0)."),
-        (&["label", "threads", "Work"], "No threads labelled \"Work\" (0)."),
+        (&["search", "--label", "Work"], "No matching threads (0)"),
         (&["draft", "list"], "No drafts (0)."),
         (&["screener"], "No senders waiting (0)."),
-        (&["senders"], "No senders decided yet (0)."),
-        (&["senders", "--search", "nobody"], "No matching senders (0)."),
+        (&["screener", "senders"], "No senders decided yet (0)."),
+        (
+            &["screener", "senders", "--search", "nobody"],
+            "No matching senders (0).",
+        ),
     ];
 
     for (args, expected_text) in cases {

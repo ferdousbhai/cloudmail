@@ -1105,7 +1105,7 @@ pub fn send(ctx: &Ctx, a: &SendArgs) -> CliResult {
             let ids = s.spawn(|| client.identities());
             let detail = client
                 .thread(thread_id)
-                .map_err(missing("thread", thread_id, "Try: cloudmail inbox"));
+                .map_err(missing("thread", thread_id, "Try: cloudmail thread list"));
             let ids = ids
                 .join()
                 .unwrap_or_else(|_| Err(cloudmail_api::Error::new(ErrorKind::Network, "worker thread panicked")))
