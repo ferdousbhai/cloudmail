@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { handleFirstRun, mxElsewhere, OAUTH, setupPolicy } from "../src/firstrun";
-import { applyMigrations, pendingMigrations, splitSql } from "../src/migrate";
+import { applyMigrations, migrated, pendingMigrations, resetMigrated, splitSql } from "../src/migrate";
 import { MIGRATIONS } from "../src/migrations";
 import { isWebRequest } from "../src/web";
 import { d1, migrate, r2 } from "./support";
@@ -337,6 +337,45 @@ test("the Worker applies its migrations itself, keeping cf's record, and applies
   expect(schema(fresh)).toEqual(schema(db));
   // An install from `cloudmail setup` (support.ts records them as cf does) has nothing pending.
   expect(await pendingMigrations(d1(db) as unknown as D1Database)).toEqual([]);
+});
+
+test("migrated() checks d1_migrations once per isolate across distinct DB wrappers and retries after failure", async () => {
+  resetMigrated();
+  try {
+    let queries = 0;
+    let shouldFail = true;
+    const makeEnv = () =>
+      ({
+        DB: {
+          prepare: (sql: string) => ({
+            all: async () => {
+              queries++;
+              if (shouldFail) throw new Error("transient D1 error");
+              expect(sql).toContain("d1_migrations");
+              return { results: Object.keys(MIGRATIONS).map((p) => ({ name: p.split("/").pop() })) };
+            },
+            run: async () => {
+              if (shouldFail) throw new Error("transient D1 error");
+              return { results: [], success: true };
+            },
+          }),
+        },
+      }) as unknown as Env;
+
+    // A failed check does not stick: the next request retries.
+    await migrated(makeEnv());
+    expect(queries).toBe(1);
+
+    // Once a check succeeds, subsequent requests with fresh per-request env.DB bindings skip d1_migrations.
+    shouldFail = false;
+    await migrated(makeEnv());
+    expect(queries).toBe(2);
+    await migrated(makeEnv());
+    await migrated(makeEnv());
+    expect(queries).toBe(2);
+  } finally {
+    resetMigrated();
+  }
 });
 
 test("statements split at semicolons outside strings and comments", () => {

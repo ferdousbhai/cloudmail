@@ -88,22 +88,21 @@ export async function applyMigrations(db: D1Database, all: Record<string, string
   return applied;
 }
 
-const checked = new WeakMap<D1Database, Promise<void>>();
+let done = false;
 
-/** Brings the schema up to date once per database binding and isolate; a failure is tried again on the next request. */
-export function migrated(env: Env): Promise<void> {
-  let p = checked.get(env.DB);
-  if (!p) {
-    p = applyMigrations(env.DB).then(
-      (names) => {
-        if (names.length) console.log("applied migrations", names.join(", "));
-      },
-      (err) => {
-        checked.delete(env.DB);
-        console.error("migrations", err);
-      },
-    );
-    checked.set(env.DB, p);
+/** Brings the schema up to date once per isolate; a failure is tried again on the next request. */
+export async function migrated(env: Env): Promise<void> {
+  if (done) return;
+  try {
+    const names = await applyMigrations(env.DB);
+    done = true;
+    if (names.length) console.log("applied migrations", names.join(", "));
+  } catch (err) {
+    console.error("migrations", err);
   }
-  return p;
+}
+
+/** Resets the isolate migration guard for tests. */
+export function resetMigrated(): void {
+  done = false;
 }

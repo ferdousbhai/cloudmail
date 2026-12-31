@@ -48,6 +48,7 @@ test("0018_indexes.sql creates user_id-leading composite and partial indexes use
     "threads_set_aside",
     "threads_snoozed",
     "senders_status_decided",
+    "messages_user_thread",
   ]) {
     expect(indexes.has(name)).toBe(true);
   }
@@ -91,6 +92,20 @@ test("0018_indexes.sql creates user_id-leading composite and partial indexes use
   // Loading inline thread drafts joins messages -> drafts via the composite drafts_reply_to index.
   const [draftsStmt] = threadDraftsStmts(env, "owner", "t_1") as unknown as { sql: string; args: unknown[] }[];
   expect(plan(draftsStmt.sql, ...draftsStmt.args)).toContain("drafts_reply_to");
+
+  // Loading thread messages and attachments uses messages_user_thread (never scanning all user messages via messages_message_id).
+  const threadMsgsPlan = plan("SELECT * FROM messages WHERE thread_id = ? AND user_id = ? ORDER BY date ASC", "t_1", "owner");
+  expect(threadMsgsPlan).toContain("messages_user_thread");
+  expect(threadMsgsPlan).not.toContain("B-TREE FOR ORDER BY");
+
+  const threadAttsPlan = plan(
+    "SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.thread_id = ? AND m.user_id = ?",
+    "t_1",
+    "owner",
+  );
+  expect(threadAttsPlan).toContain("messages_user_thread");
+  expect(threadAttsPlan).toContain("attachments_message");
+  expect(threadAttsPlan).not.toContain("messages_message_id");
 });
 
 test("in-memory responses from POST/PATCH /api/drafts and POST /api/send match stored records", async () => {
