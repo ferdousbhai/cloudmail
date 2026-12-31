@@ -1571,25 +1571,6 @@ fn errors_exit_one_on_stderr_with_their_kind() {
 #[test]
 fn self_documentation() {
     let m = mock(default_handler);
-    let v = json_out(&cloudmail(&m, &["commands"], None));
-    let cmds: Vec<&str> = v["data"]["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["command"].as_str().unwrap())
-        .collect();
-    for c in [
-        "cloudmail thread list",
-        "cloudmail thread read",
-        "cloudmail screener approve",
-        "cloudmail screener senders",
-        "cloudmail reply",
-        "cloudmail watch",
-        "cloudmail setup",
-        "cloudmail mailbox add",
-    ] {
-        assert!(cmds.contains(&c), "missing {c}");
-    }
     let o = cloudmail(&m, &["reply", "--help"], None);
     let help = String::from_utf8_lossy(&o.stdout).to_string();
     for part in [
@@ -1597,12 +1578,20 @@ fn self_documentation() {
         "\nARGUMENTS\n",
         "\nFLAGS\n",
         "\nEXAMPLES\n  $ cloudmail reply",
-        "\nLEARN MORE\n",
+        "\nLEARN MORE\n  cloudmail --help",
     ] {
         assert!(help.contains(part), "{part:?} in:\n{help}");
     }
-    // The root help groups the commands under headings, on stdout, with or without a pipe.
-    for args in [&["--help"][..], &["-h"], &["help", "--styled"]] {
+    // `thread --help` shows thread mutation subcommands while hiding internal GUI/bar RPC `list`/`read`.
+    let o = cloudmail(&m, &["thread", "--help"], None);
+    assert!(o.status.success());
+    let thread_help = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(thread_help.contains("archive"), "{thread_help}");
+    assert!(!thread_help.contains("\n  list "), "{thread_help}");
+    assert!(!thread_help.contains("\n  read "), "{thread_help}");
+
+    // The root help groups visible commands under headings, on stdout, with or without a pipe.
+    for args in [&["--help"][..], &["-h"]] {
         let o = cloudmail(&m, args, None);
         assert!(o.status.success());
         let help = String::from_utf8_lossy(&o.stdout).to_string();
@@ -1611,32 +1600,28 @@ fn self_documentation() {
             "\nMAIL\n",
             "\nORGANIZE\n",
             "\nACCOUNT & SYSTEM\n",
-            "\nHELP TOPICS\n  output",
             "\nFLAGS\n  --json",
             "\nEXAMPLES\n",
             "\nLEARN MORE\n",
         ] {
             assert!(help.contains(part), "{args:?}: {part:?} in:\n{help}");
         }
+        for hidden_or_removed in [
+            "\n  search ",
+            "\n  compose ",
+            "\n  draft ",
+            "\n  bar ",
+            "\n  commands ",
+            "\n  agent-guide ",
+            "\n  help ",
+            "\nHELP TOPICS\n",
+        ] {
+            assert!(!help.contains(hidden_or_removed), "{hidden_or_removed:?} in:\n{help}");
+        }
     }
-    // A topic is a part of the guide, printed alone; a command's help is the one `--help` prints.
-    let guide = json_out(&cloudmail(&m, &["agent-guide"], None))["data"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    for topic in ["output", "exit-codes", "environment"] {
-        let v = json_out(&cloudmail(&m, &["help", topic], None));
-        let text = v["data"].as_str().unwrap();
-        assert!(text.len() > 200 && guide.contains(text), "{topic}");
+    for removed in [&["commands"][..], &["agent-guide"], &["help", "output"]] {
+        assert_fails!(cloudmail(&m, removed, None), "usage");
     }
-    let v = json_out(&cloudmail(&m, &["help", "thread", "read"], None));
-    assert!(
-        v["data"].as_str().unwrap().contains("USAGE\n  cloudmail thread read"),
-        "{v}"
-    );
-    assert_fails!(cloudmail(&m, &["help", "nonsense"], None), "usage");
-    let v = json_out(&cloudmail(&m, &["agent-guide"], None));
-    assert!(v["data"].as_str().unwrap().contains("# cloudmail for agents"));
     let v = json_out(&cloudmail(&m, &[], None));
     assert_eq!(v["data"]["configured"], true);
 }
@@ -1789,7 +1774,7 @@ fn init_reports_what_is_set_up_and_what_is_next() {
     let v = json_out(&cloudmail(&m, &["init"], None));
     assert_eq!(v["ok"], true);
     assert_eq!(v["data"], json!({ "worker": true, "steps": [] }));
-    assert_eq!(v["breadcrumbs"][0]["command"], "cloudmail thread list");
+    assert_eq!(v["breadcrumbs"][0]["command"], "cloudmail sync");
 
     // No worker yet: how to get one.
     let o = cloudmail_env(
@@ -4034,6 +4019,99 @@ fn sync_follow_updates_mirror_on_live_push() {
 }
 
 #[test]
+fn watch_refreshes_default_mirror_when_opted_in() {
+    let state = Arc::new(Mutex::new(vec![thread_summary("t_seed", "inbox", 1_709_251_199_000)]));
+    let store_http = state.clone();
+    let store_push = state.clone();
+    let push: PushHandler = Arc::new(move |mut ws, _| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        {
+            let mut list = store_push.lock().unwrap();
+            list.push(thread_summary("t_pushed", "inbox", 1_709_251_200_000));
+        }
+        ws.send_text(NOTICE).unwrap();
+        hold(ws);
+    });
+    let m = mock_push(
+        move |r| {
+            let list = store_http.lock().unwrap();
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", p) if p.starts_with("/api/threads?") => ok(json!({ "threads": *list })),
+                ("GET", p) if p.starts_with("/api/threads/") => {
+                    let id = p.trim_start_matches("/api/threads/");
+                    if let Some(t) = list.iter().find(|t| t["id"] == id) {
+                        ok(json!({
+                            "thread": t,
+                            "messages": [{
+                                "id": format!("m_{id}"), "thread_id": id, "outgoing": false,
+                                "from": { "name": "Joe", "email": "joe@x.com" },
+                                "to": [{ "name": "", "email": "hi@example.com" }],
+                                "cc": [], "reply_to": [],
+                                "subject": t["subject"], "date": t["last_at"],
+                                "text": format!("Body {id}"), "html": null, "attachments": [],
+                                "auth": { "verified": true }
+                            }]
+                        }))
+                    } else {
+                        (404, br#"{"error":"not found"}"#.to_vec(), "application/json")
+                    }
+                }
+                _ => default_handler(r),
+            }
+        },
+        Some(push),
+    );
+
+    let root = temp_home("watch-auto-mirror");
+    let root_s = root.to_str().unwrap();
+    let seed = cloudmail_env(&m, &["sync"], None, &[("HOME", Some(root_s))]);
+    assert!(seed.status.success(), "{}", String::from_utf8_lossy(&seed.stderr));
+    let mirror = root.join("Mail").join("Cloudmail");
+    assert!(
+        mirror
+            .join("inbox")
+            .join("2024-02-29-subject-t-seed-t_seed.md")
+            .is_file()
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cloudmail"))
+        .args(["watch", "--folder", "all", "--max-polls", "2"])
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
+        .env(cloudmail_api::keyring::KEYCHAIN_PATH_ENV, NO_KEYCHAIN)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("HOME", &root)
+        .env("CLOUDMAIL_API_URL", &m.url)
+        .env("CLOUDMAIL_API_TOKEN", "test-token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            let o = child.wait_with_output().unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            panic!("watch timed out: {}", String::from_utf8_lossy(&o.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        mirror
+            .join("inbox")
+            .join("2024-03-01-subject-t-pushed-t_pushed.md")
+            .is_file(),
+        "watch must refresh ~/Mail/Cloudmail when _status.json exists"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn send_draft_file_validates_previews_dispatches_and_cleans_up() {
     let fail_send = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fail_flag = fail_send.clone();
@@ -4191,31 +4269,43 @@ fn self_healing_cli_errors_in_machine_and_human_modes() {
 
     // Unknown verbs, removed forms, missing subcommands, and unknown flags give runnable `Try:` hints in BOTH modes.
     let cases: &[(&[&str], &str)] = &[
-        (&["inbox"], "Try: cloudmail thread list"),
-        (&["archive"], "Try: cloudmail thread list --folder archive"),
-        (&["sent"], "Try: cloudmail thread list --folder sent"),
-        (&["blocked"], "Try: cloudmail thread list --folder blocked"),
-        (&["threads"], "Try: cloudmail thread list"),
-        (&["threads", "list"], "Try: cloudmail thread list"),
-        (&["starred"], "Try: cloudmail search --starred"),
+        (&["inbox"], "Try: cloudmail sync"),
+        (&["archive"], "Try: cloudmail sync --folder archive"),
+        (&["sent"], "Try: cloudmail sync --folder sent"),
+        (&["blocked"], "Try: cloudmail sync --folder blocked"),
+        (&["threads"], "Try: cloudmail sync"),
+        (&["threads", "list"], "Try: cloudmail sync"),
+        (&["starred"], "Try: rg '^starred: true' ~/Mail/Cloudmail/"),
         (&["senders"], "Try: cloudmail screener senders"),
         (&["screener", "list"], "Try: cloudmail screener"),
-        (&["thread", "show", "t_1"], "Try: cloudmail thread read t_1"),
-        (&["draft", "read", "d_7"], "Try: cloudmail draft show d_7"),
-        (&["label", "threads", "Work"], "Try: cloudmail search --label Work"),
+        (&["thread", "show", "t_1"], "Try: rg -l t_1 ~/Mail/Cloudmail/"),
+        (
+            &["draft", "read", "d_7"],
+            "Try: read ~/Mail/Cloudmail/Drafts/<draft>.md",
+        ),
+        (
+            &["label", "threads", "Work"],
+            "Try: rg '^labels:.*Work' ~/Mail/Cloudmail/",
+        ),
         (&["mailbox", "add", "a@b.com", "--route", "--take-over-route"], "--yes"),
         (&["setup", "a@b.com", "--take-over-routes"], "--yes"),
         (&["setup", "a@b.com", "--enable-routing"], "--yes"),
         (&["setup", "--mailbox", "a@b.com"], "positionally"),
-        (&["list"], "Try: cloudmail thread list"),
-        (&["messages"], "Try: cloudmail thread list"),
-        (&["mail"], "Try: cloudmail thread list"),
-        (&["read", "t_1"], "Try: cloudmail thread read t_1"),
-        (&["show", "d_7"], "Try: cloudmail draft show d_7"),
+        (&["list"], "Try: cloudmail sync"),
+        (&["messages"], "Try: cloudmail sync"),
+        (&["mail"], "Try: cloudmail sync"),
+        (&["read", "t_1"], "Try: rg -l t_1 ~/Mail/Cloudmail/"),
+        (&["show", "d_7"], "Try: cloudmail sync"),
         (&["delete", "t_1"], "Try: cloudmail thread delete t_1 --yes"),
-        (&["thread"], "Try: cloudmail thread list"),
-        (&["draft", "add", "--to", "a@b.com"], "Try: cloudmail draft create"),
+        (&["thread"], "Try: cloudmail thread archive"),
+        (
+            &["draft", "add", "--to", "a@b.com"],
+            "Try: cloudmail send ~/Mail/Cloudmail/Drafts/<draft>.md --dry-run",
+        ),
         (&["screener", "allow", "a@b.com"], "Try: cloudmail screener approve"),
+        (&["commands"], "Try: cloudmail --help"),
+        (&["agent-guide"], "Try: cloudmail --help"),
+        (&["help", "reply"], "Try: cloudmail reply --help"),
         (
             &["thread", "list", "--mailbox", "work"],
             "Try: cloudmail thread list --help",
@@ -4250,29 +4340,6 @@ fn self_healing_cli_errors_in_machine_and_human_modes() {
             "styled {args:?}: expected {expected_hint:?} in {stderr}"
         );
         assert!(!stderr.contains('\x1b'), "styled {args:?} leaked ANSI: {stderr:?}");
-    }
-
-    let cmds = json_out(&cloudmail(&m, &["commands"], None));
-    let names: Vec<&str> = cmds["data"]["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["command"].as_str())
-        .collect();
-    for removed in [
-        "cloudmail inbox",
-        "cloudmail archive",
-        "cloudmail sent",
-        "cloudmail blocked",
-        "cloudmail threads",
-        "cloudmail starred",
-        "cloudmail senders",
-        "cloudmail screener list",
-        "cloudmail label threads",
-        "cloudmail thread show",
-        "cloudmail draft read",
-    ] {
-        assert!(!names.contains(&removed), "unexpected removed command {removed}");
     }
 }
 

@@ -10,18 +10,10 @@ use cloudmail_api::{Error as ApiError, ErrorKind};
 
 /// Process exit codes: Omarchy's contract for a command line, 0 when the command did what it was asked and 1 for any
 /// failure, with the error on stderr. What kind of failure it was is in the error itself ([`Kind`]), where a caller
-/// can read it without knowing a table of numbers. Documented in `cloudmail agent-guide` and `cloudmail commands`.
+/// can read it without knowing a table of numbers.
 pub mod exit {
     pub const OK: i32 = 0;
     pub const FAILURE: i32 = 1;
-
-    pub const TABLE: &[(i32, &str)] = &[
-        (OK, "success"),
-        (
-            FAILURE,
-            "any failure: the error is on stderr, as JSON with its `code` and `kind` when not on a terminal",
-        ),
-    ];
 }
 
 /// The broad class of a failure, given as `error.kind` beside the finer `error.code`. These are the classes the exit
@@ -36,8 +28,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Usage, Kind::Auth, Kind::NotFound, Kind::Unavailable, Kind::Other];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Usage => "usage",
@@ -45,20 +35,6 @@ impl Kind {
             Kind::NotFound => "not_found",
             Kind::Unavailable => "unavailable",
             Kind::Other => "other",
-        }
-    }
-
-    pub fn meaning(self) -> &'static str {
-        match self {
-            Kind::Usage => {
-                "invalid arguments, a destructive command run without --yes, or a request the worker rejected"
-            }
-            Kind::Auth => "not configured, the API token was rejected, or the Cloudflare CLI (cf) isn't logged in",
-            Kind::NotFound => "the thread, message, attachment, mailbox or sender does not exist",
-            Kind::Unavailable => {
-                "the worker could not be reached or returned an error, or a send is over the user's sending limit for now"
-            }
-            Kind::Other => "any other failure (local I/O, a setup step, a cancelled confirmation or editor)",
         }
     }
 }

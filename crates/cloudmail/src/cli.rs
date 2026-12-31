@@ -6,8 +6,8 @@ use std::path::PathBuf;
     name = "cloudmail",
     version,
     about = "Email on your own domains, from the terminal",
-    long_about = "cloudmail reads, screens and sends mail through your cloudmail worker (Cloudflare Email Service).\n\
-                  Output is human-readable on a terminal and a JSON envelope when piped; see `cloudmail help output`.",
+    long_about = "cloudmail syncs, screens and sends mail through your cloudmail worker (Cloudflare Email Service).\n\
+                  Output is human-readable on a terminal and a JSON envelope when piped; see `cloudmail skill`.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -47,10 +47,11 @@ pub enum Command {
     /// Show configuration, worker health and mailbox counts
     Status,
 
-    /// List, read or change threads
+    /// Archive, unarchive, mark read/unread, star and delete threads
     #[command(subcommand)]
     Thread(ThreadCommand),
     /// Search every folder except blocked, by words and refinements (--from, --date, --attachment, --label, …)
+    #[command(hide = true)]
     Search(SearchArgs),
     /// Your labels: list, create, rename, recolour and delete them; put them on threads and take them off
     #[command(subcommand)]
@@ -60,6 +61,7 @@ pub enum Command {
     Screener(ScreenerArgs),
 
     /// Write and send a new message
+    #[command(hide = true)]
     Compose(ComposeArgs),
     /// Reply to the latest incoming message in a thread
     Reply(ReplyArgs),
@@ -68,7 +70,7 @@ pub enum Command {
     /// Send a local Markdown draft file with YAML frontmatter
     Send(SendArgs),
     /// Write a message without sending it: a draft you read, change and send, here or in the app
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Draft(DraftCommand),
 
     /// List or save attachments
@@ -84,6 +86,7 @@ pub enum Command {
     /// Stream new and updated threads as they arrive
     Watch(WatchArgs),
     /// Fetch unread Inbox threads and pending Screener senders in one call (for status bars)
+    #[command(hide = true)]
     Bar(BarArgs),
 
     /// Manage the addresses the worker receives and sends from
@@ -115,16 +118,6 @@ pub enum Command {
     /// Deploy (or update) your own mail service on Cloudflare: `cloudmail setup you@yourdomain.com` (invited? use `connect`)
     Setup(SetupArgs),
 
-    /// Help for a command, or a topic: output, exit-codes, environment
-    Help {
-        /// A topic (output, exit-codes, environment) or a command (`thread read`); none for the overview
-        #[arg(value_name = "TOPIC|COMMAND")]
-        words: Vec<String>,
-    },
-    /// List every command with its arguments, flags and examples
-    Commands,
-    /// Print a guide for AI agents: envelope, exit codes and common workflows
-    AgentGuide,
     /// Print the agent skill (SKILL.md) built into cloudmail, or install it for your coding agents
     Skill {
         #[command(subcommand)]
@@ -339,6 +332,7 @@ impl AttachmentKind {
 #[derive(Subcommand, Debug)]
 pub enum ThreadCommand {
     /// List threads in a folder (default: inbox)
+    #[command(hide = true)]
     List {
         #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
         folder: Folder,
@@ -346,6 +340,7 @@ pub enum ThreadCommand {
         list: ListArgs,
     },
     /// Show every message in a thread (does not mark it read unless --mark-read)
+    #[command(hide = true)]
     Read {
         /// Thread ID (t_…)
         id: String,

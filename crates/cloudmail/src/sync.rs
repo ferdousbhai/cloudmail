@@ -62,6 +62,21 @@ fn default_sync_dir() -> CliResult<PathBuf> {
     Ok(home_dir()?.join("Mail").join("Cloudmail"))
 }
 
+/// Refreshes `~/Mail/Cloudmail` in place when the user has already initialized the mirror (`_status.json` exists).
+/// Best-effort: errors never interrupt live `cloudmail watch` event streaming.
+pub fn refresh_default_mirror_if_present(
+    client: &Client,
+    cache: Option<&mut HashMap<String, (ThreadSummary, PathBuf)>>,
+) {
+    let Ok(dir) = default_sync_dir() else {
+        return;
+    };
+    if !std::fs::symlink_metadata(dir.join(STATUS_FILE_NAME)).is_ok_and(|m| m.file_type().is_file()) {
+        return;
+    }
+    let _ = run_sync_pass(client, &dir, Folder::All, 100, cache);
+}
+
 /// Ensures `dir` exists as a real (non-symlink) directory with mode `0700`.
 fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {

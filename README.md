@@ -281,10 +281,9 @@ cloudmail connect 'https://cloudmail.<you>.workers.dev/invite/inv_…'
 When piped, every command emits one JSON envelope `{ok, data, summary, breadcrumbs, meta}` on stdout, never prompts, and exits `0` or `1` with `{ok:false, error:{code, kind, message, hint}}` on stderr (`kind`: `usage`, `auth`, `not_found`, `unavailable`, `other`).
 
 ```sh
-cloudmail skill install       # installs SKILL.md for Claude Code, Codex, and ~/.agents/skills
-cloudmail agent-guide         # concepts, output format, errors, workflows
-cloudmail help output         # topics: output, exit-codes, environment
-cloudmail commands --json     # machine-readable schema of all commands, flags, examples
+cloudmail skill install                                 # installs SKILL.md for Claude Code, Codex, and ~/.agents/skills
+cloudmail sync                                          # mirrors threads to ~/Mail/Cloudmail/<folder>/*.md
+cloudmail send ~/Mail/Cloudmail/Drafts/reply.md --dry-run
 ```
 
 Skill copies installed with `cloudmail skill install` (or `install.sh --with-skill`) auto-refresh on CLI upgrades; custom copies and pre-opt-in copies are left untouched until you opt in with `cloudmail skill install`.

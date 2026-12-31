@@ -1294,7 +1294,13 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
         thread: thread_filter,
         exit_on_first: a.exit_on_first,
     };
-    let check = |w: &mut Watch| -> std::result::Result<Checked, CliError> {
+    let auto_mirror = !a.exit_on_first && a.thread.is_none();
+    let mut mirror_cache: std::collections::HashMap<String, (ThreadSummary, PathBuf)> =
+        std::collections::HashMap::new();
+    if auto_mirror {
+        crate::sync::refresh_default_mirror_if_present(client, Some(&mut mirror_cache));
+    }
+    let mut check = |w: &mut Watch| -> std::result::Result<Checked, CliError> {
         let result = fetch_page_and_changes(w.since);
         w.checks += 1;
         match result {
@@ -1306,6 +1312,9 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> CliResult {
                 let (events, exit_now) = w.apply_batch(&top, threads, full_page, now_ms);
                 for event in &events {
                     emit_event(event, w.machine);
+                }
+                if auto_mirror && !events.is_empty() {
+                    crate::sync::refresh_default_mirror_if_present(client, Some(&mut mirror_cache));
                 }
                 if exit_now {
                     return Ok(Checked::Done);

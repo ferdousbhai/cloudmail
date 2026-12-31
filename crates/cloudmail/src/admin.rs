@@ -1,6 +1,5 @@
-//! Status, orientation, mailboxes, settings, local config and the command reference.
+//! Status, orientation, mailboxes, settings and local config.
 
-use clap::CommandFactory;
 use serde_json::json;
 
 use cloudmail_api::text::long_time;
@@ -8,28 +7,20 @@ use cloudmail_api::{Client, ErrorKind, MailboxUpdate, config, keyring};
 
 use crate::Ctx;
 use crate::cli::*;
-use crate::docs;
 use crate::mail::confirm_with;
 use crate::output::{CliError, CliResult, Response, bold, crumb, dim, shell_arg};
 use crate::render;
 use crate::setup;
 
 const TOP_COMMANDS: &[(&str, &str)] = &[
-    ("cloudmail thread list", "List the Inbox"),
+    ("cloudmail sync", "Mirror mail to ~/Mail/Cloudmail as Markdown"),
     ("cloudmail screener", "Senders waiting for a yes or no"),
-    ("cloudmail thread read <id>", "Read a thread"),
-    ("cloudmail reply <id> -m <text>", "Reply"),
-    (
-        "cloudmail compose --to <email> --subject <s> -m <text>",
-        "Write a new message",
-    ),
-    ("cloudmail search <words>", "Search all mail"),
-    ("cloudmail watch", "Stream new mail"),
-    ("cloudmail commands", "Every command, with examples"),
-    (
-        "cloudmail agent-guide",
-        "How to script cloudmail / use it from an AI agent",
-    ),
+    ("cloudmail send <draft.md> --dry-run", "Preview a local Markdown draft"),
+    ("cloudmail reply <id> -m <text>", "Reply to a thread"),
+    ("cloudmail thread archive <id>", "Archive a thread"),
+    ("cloudmail watch", "Stream new mail (and keep ~/Mail/Cloudmail fresh)"),
+    ("cloudmail status", "Check worker health and counts"),
+    ("cloudmail skill", "Print or install the agent skill"),
 ];
 
 pub fn orientation() -> Response {
@@ -118,12 +109,9 @@ pub fn status(ctx: &Ctx) -> CliResult {
             format!("a copy of every message goes to {}", settings.forward_to)
         },
     );
-    let mut crumbs = vec![crumb("inbox", "cloudmail thread list", "List the Inbox")];
+    let mut crumbs = vec![crumb("sync", "cloudmail sync", "Mirror mail to ~/Mail/Cloudmail")];
     if counts.screener > 0 {
         crumbs.insert(0, crumb("screener", "cloudmail screener", "Decide on waiting senders"));
-    }
-    if counts.drafts.is_some_and(|n| n > 0) {
-        crumbs.push(crumb("drafts", "cloudmail draft list", "List waiting drafts"));
     }
     let data = json!({
         "api_url": client.base_url(),
@@ -631,7 +619,7 @@ pub fn connect(args: &ConnectArgs) -> CliResult {
     Ok(
         Response::new(json!({ "api_url": api_url, "user": connected.user }), summary).crumbs(vec![
             crumb("status", "cloudmail status", "Check the connection"),
-            crumb("inbox", "cloudmail thread list", "List the Inbox"),
+            crumb("sync", "cloudmail sync", "Mirror mail to ~/Mail/Cloudmail"),
         ]),
     )
 }
@@ -753,26 +741,6 @@ fn redact(t: &str) -> String {
     let head: String = chars[..4].iter().collect();
     let tail: String = chars[chars.len() - 4..].iter().collect();
     format!("{head}…{tail}")
-}
-
-pub fn commands() -> Response {
-    let tree = docs::commands_json(&Cli::command());
-    let n = tree["commands"].as_array().map(|a| a.len()).unwrap_or(0);
-    let text = docs::commands_text(&tree);
-    let ids = tree["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c["command"].as_str().map(str::to_string))
-        .collect();
-    Response::new(tree, format!("{n} commands"))
-        .human(text)
-        .ids(ids)
-        .crumbs(vec![crumb(
-            "guide",
-            "cloudmail agent-guide",
-            "Scripting and agent guide",
-        )])
 }
 
 #[cfg(test)]

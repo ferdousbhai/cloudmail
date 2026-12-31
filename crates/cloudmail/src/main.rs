@@ -163,12 +163,6 @@ fn dispatch(ctx: &Ctx, command: Option<Command>) -> CliResult {
         Command::Config(c) => admin::config_cmd(c),
         Command::Setup(a) => setup::run(&a, ctx.interactive()),
         Command::Init(a) => init::run(ctx, &a),
-        Command::Help { words } => docs::help(&words),
-        Command::Commands => Ok(admin::commands()),
-        Command::AgentGuide => {
-            let guide = docs::agent_guide();
-            Ok(Response::new(&guide, "cloudmail agent guide").human(guide))
-        }
         Command::Skill { command: None } => {
             std::io::stdout().write_all(docs::SKILL.as_bytes())?;
             Ok(Response::silent())

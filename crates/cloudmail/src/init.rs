@@ -113,7 +113,7 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> CliResult {
 
     let mut crumbs: Vec<Breadcrumb> = Vec::new();
     if worker {
-        crumbs.push(crumb("inbox", "cloudmail thread list", "Your Inbox"));
+        crumbs.push(crumb("sync", "cloudmail sync", "Mirror mail to ~/Mail/Cloudmail"));
         crumbs.push(crumb(
             "screener",
             "cloudmail screener",
@@ -142,7 +142,7 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> CliResult {
     }
     human.push_str(&format!("\n{summary}."));
     if worker {
-        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail thread list`.");
+        human.push_str("\nOpen Cloudmail from your app launcher, or run `cloudmail sync`.");
     } else {
         human.push_str("\nRun `cloudmail init` again whenever you're ready.");
     }
