@@ -288,7 +288,7 @@ fi
 
 # 4e. Unstamped template or version mismatch fails closed.
 if PATH="$work/ghbin:$PATH" MOCK_GH_MODE=404 MOCK_GH_LOG="$work/gh.log" MOCK_GH_PUT_BODY="$work/put.json" \
-  bash "$repo_root/packaging/homebrew/sync-tap.sh" 0.19.0 "$repo_root/packaging/homebrew/cloudmail.rb" >/dev/null 2>&1; then
+  bash "$repo_root/packaging/homebrew/sync-tap.sh" 0.20.0 "$repo_root/packaging/homebrew/cloudmail.rb" >/dev/null 2>&1; then
   echo "sync-tap.sh should reject unstamped template" >&2
   exit 1
 fi

@@ -1,6 +1,6 @@
 # Maintainer: Ferdous Bhai <23114244+ferdousbhai@users.noreply.github.com>
 pkgname=cloudmail
-pkgver=0.19.0
+pkgver=0.20.0
 pkgrel=1
 pkgdesc="Custom-domain email on Cloudflare with Screener (CLI + GTK app)"
 arch=('x86_64' 'aarch64')
