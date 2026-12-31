@@ -121,26 +121,16 @@ BarWidget {
       stand = "trouble"
       return
     }
-    var inboxData = null
-    var screenerOk = false
-    var screenerCount = 0
-    var draftCount = 0
-    if (Array.isArray(first.data)) {
-      inboxData = first.data
-      const screener = parts.length > 5 ? answer(parts[3], parts[4], parts[5]) : { ok: false }
-      screenerOk = screener.ok && Array.isArray(screener.data)
-      screenerCount = screenerOk ? screener.data.length : 0
-    } else if (typeof first.data === "object" && Array.isArray(first.data.inbox)) {
-      inboxData = first.data.inbox
-      screenerOk = first.data.screener_ok !== false && Array.isArray(first.data.screener)
-      screenerCount = screenerOk ? first.data.screener.length : 0
-      const rawDrafts = Number(first.data.drafts)
-      draftCount = Number.isFinite(rawDrafts) && rawDrafts > 0 ? Math.floor(rawDrafts) : 0
-    } else {
+    if (!first.data || typeof first.data !== "object" || !Array.isArray(first.data.inbox)) {
       trouble = "failed"
       stand = "trouble"
       return
     }
+    var inboxData = first.data.inbox
+    var screenerOk = first.data.screener_ok !== false && Array.isArray(first.data.screener)
+    var screenerCount = screenerOk ? first.data.screener.length : 0
+    var rawDrafts = Number(first.data.drafts)
+    var draftCount = Number.isFinite(rawDrafts) && rawDrafts > 0 ? Math.floor(rawDrafts) : 0
     var top = []
     var count = 0
     var limit = Math.min(inboxData.length, asked)
