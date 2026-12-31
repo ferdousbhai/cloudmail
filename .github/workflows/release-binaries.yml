@@ -59,7 +59,7 @@ jobs:
       - name: Smoke test
         run: |
           target/${{ matrix.target }}/release/cloudmail --version
-          target/${{ matrix.target }}/release/cloudmail agent-guide --json > /dev/null
+          target/${{ matrix.target }}/release/cloudmail skill > /dev/null
           bash packaging/check-links.sh "target/${{ matrix.target }}/release/cloudmail"
 
       - name: Package
@@ -107,7 +107,7 @@ jobs:
         run: |
           cargo build --release --locked -p cloudmail --target aarch64-apple-darwin
           target/aarch64-apple-darwin/release/cloudmail --version
-          target/aarch64-apple-darwin/release/cloudmail agent-guide --json > /dev/null
+          target/aarch64-apple-darwin/release/cloudmail skill > /dev/null
           (cd packages/mac && swift test && swift build -c release)
 
       - name: Package macOS CLI, Cloudmail.app, Homebrew Cask, and macOS installer
