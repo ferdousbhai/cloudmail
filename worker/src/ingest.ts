@@ -1,7 +1,7 @@
 import PostalMime, { type Email } from "postal-mime";
 import { getDomain } from "tldts";
 import { deleteThread, type Folder, type NewAttachment, type NewMessage, senderStatus, setSenderStatus, storeMessage, type ThreadRef } from "./store";
-import { DEFAULT_SETTINGS, getSettings, type Mailbox, mailboxes, matchingMemberIds, matchMailbox, memberIds } from "./mailboxes";
+import { getSettings, type Mailbox, mailboxes, matchingMemberIds, matchMailbox, memberIds } from "./mailboxes";
 import { OWNER } from "./users";
 import { notifyWatchers } from "./watchers";
 import { notifyPush } from "./webpush";
@@ -12,12 +12,28 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
 
   // Whose mail this is: every member of the exact mailbox (or its domain's `*@domain` catch-all), each of whom keeps
   // their own copy (with their own Screener decisions, labels and read state). An address routed here without either is the admin's.
-  const members = await matchingMemberIds(env, envelopeTo).catch(() => [] as string[]);
-  const userIds = members.length ? members : [OWNER];
+  // When that can't be read, nobody is guessed: the message is kept under failed/.
+  let failed = false;
+  let userIds: string[] = [];
+  try {
+    const members = await matchingMemberIds(env, envelopeTo);
+    userIds = members.length ? members : [OWNER];
+  } catch (err) {
+    console.error("mailbox lookup failed", err);
+    failed = true;
+  }
 
   // Optional copies to other (verified) addresses, e.g. during migration: each member's own. Forward before touching raw.
-  const allSettings = await Promise.all(userIds.map((userId) => getSettings(env, userId).catch(() => ({ ...DEFAULT_SETTINGS }))));
-  const targets = new Set(allSettings.map((s) => s.forward_to).filter(Boolean));
+  const targets = new Set<string>();
+  for (const userId of userIds) {
+    try {
+      const { forward_to } = await getSettings(env, userId);
+      if (forward_to) targets.add(forward_to);
+    } catch (err) {
+      console.error("forwarding address lookup failed", err);
+      failed = true;
+    }
+  }
   for (const to of targets) {
     try {
       await message.forward(to);
@@ -27,7 +43,6 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
   }
 
   const raw = await new Response(message.raw).arrayBuffer();
-  let failed = false;
   try {
     const parsed = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
     for (const userId of userIds) {
@@ -242,7 +257,7 @@ async function ingest(
   const spoofable = !!auth && !auth.verified;
 
   // An exact mailbox belonging to another user is never treated as this user's own address, even if this user owns `*@domain`.
-  const fromMembers = await memberIds(env, from.email).catch(() => [] as string[]);
+  const fromMembers = await memberIds(env, from.email);
   const ownAddress = fromMembers.length ? fromMembers.includes(userId) : !!matchMailbox(boxes, from.email);
   const [earlier, loadedStatus] = await Promise.all([findEarlier(), ownAddress ? Promise.resolve("approved" as const) : senderStatus(env, userId, from.email)]);
   let status = loadedStatus;

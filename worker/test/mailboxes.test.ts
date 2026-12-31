@@ -84,6 +84,37 @@ test("reply notes are their mailbox's user's alone", async () => {
   expect((await api(OWNER_TOKEN, "GET", `/api/threads/${his}`)).status).toBe(404);
 });
 
+test("mail whose mailbox can't be looked up is kept under failed/, never given to the admin", async () => {
+  await api(OWNER_TOKEN, "POST", "/api/users", { name: "sam", mailboxes: ["sam@example.net"] });
+  const working = env.DB;
+  const store = r2();
+  // `broken` fails the first query that names it, as a passing D1 error does; every later one works.
+  const deliverOnce = async (broken: string, subject: string) => {
+    let left = 1;
+    const DB = {
+      ...working,
+      prepare: (sql: string) => {
+        if (sql.includes(broken) && left-- > 0) throw new Error("D1_ERROR: internal error");
+        return working.prepare(sql);
+      },
+    };
+    const raw = `From: ann@example.net\r\nTo: sam@example.net\r\nSubject: ${subject}\r\nMessage-ID: <${crypto.randomUUID()}@x>\r\n\r\nhello\r\n`;
+    const message = { from: "ann@example.net", to: "sam@example.net", raw: new Response(raw).body, forward: async () => {} };
+    await handleEmail(message as unknown as ForwardableEmailMessage, { ...env, DB, BUCKET: store } as unknown as Env);
+    return db.query("SELECT user_id FROM threads WHERE subject = ?").all(subject) as { user_id: string }[];
+  };
+  const kept = () => [...store.objects.keys()].filter((key) => key.startsWith("failed/")).length;
+
+  expect(await deliverOnce("SELECT user_id FROM mailbox_members", "Whose is this?")).toEqual([]);
+  expect(kept()).toBe(1);
+
+  // Settings that can't be read may name a forwarding address: Sam gets his copy, and the original is kept as well.
+  const stored = await deliverOnce("FROM settings", "Was this forwarded?");
+  expect(stored.length).toBe(1);
+  expect(stored[0].user_id).not.toBe("owner");
+  expect(kept()).toBe(2);
+});
+
 test("catch-all *@domain receives and sends from any alias, respects exact-mailbox precedence, and prevents loops", async () => {
   const sent: { from: { email: string; name?: string } }[] = [];
   env = {
