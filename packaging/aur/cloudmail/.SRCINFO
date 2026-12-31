@@ -1,6 +1,6 @@
 pkgbase = cloudmail
 	pkgdesc = Custom-domain email on Cloudflare with Screener (CLI + GTK app)
-	pkgver = 0.20.0
+	pkgver = 0.21.0
 	pkgrel = 1
 	url = https://github.com/ferdousbhai/cloudmail
 	arch = x86_64
@@ -20,7 +20,7 @@ pkgbase = cloudmail
 	optdepends = libnotify: new-mail notifications in the desktop app
 	options = !debug
 	options = !lto
-	source = cloudmail-0.20.0.tar.gz::https://github.com/ferdousbhai/cloudmail/archive/refs/tags/v0.20.0.tar.gz
+	source = cloudmail-0.21.0.tar.gz::https://github.com/ferdousbhai/cloudmail/archive/refs/tags/v0.21.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = cloudmail
