@@ -229,22 +229,22 @@ warn_earlier_install
 
 # The agent skill is opt-in (--with-skill), written for and as the desktop user in their home.
 # A skill of that name that cloudmail did not write is left alone, and that is a note, not a failure.
-install_skill() {
-  local user="${SUDO_USER:-${USER:-$(id -un)}}" home uid='' as_user=()
-  home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''
-  if (( EUID == 0 )) && [[ -n $home ]]; then
-    uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
-    [[ -z $uid || $uid == 0 ]] || as_user=(runuser -u "$user" --)
-  fi
-  if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" /usr/bin/cloudmail skill install >/dev/null 2>&1; then
+skill_user="${SUDO_USER:-${USER:-$(id -un)}}"
+skill_home="$(getent passwd -- "$skill_user" | cut -d: -f6)" || skill_home=''
+skill_as_user=()
+if (( EUID == 0 )) && [[ -n $skill_home ]]; then
+  skill_uid="$(id -u -- "$skill_user" 2>/dev/null)" || skill_uid=''
+  [[ -z $skill_uid || $skill_uid == 0 ]] || skill_as_user=(runuser -u "$skill_user" --)
+fi
+skill_note=''
+if (( with_skill )); then
+  if [[ -n $skill_home ]] && "${skill_as_user[@]}" env HOME="$skill_home" /usr/bin/cloudmail skill install >/dev/null 2>&1; then
     skill_note='Coding agents have the cloudmail skill (take it out with: cloudmail skill remove)'
   else
     skill_note='The agent skill was not installed. To see why: cloudmail skill install'
   fi
-}
-skill_note='Optional coding-agent skill: cloudmail skill install'
-if (( with_skill )); then
-  install_skill
+elif [[ -z $skill_home ]] || ! "${skill_as_user[@]}" test -f "$skill_home/.agents/skills/cloudmail/SKILL.md" 2>/dev/null; then
+  skill_note='Optional coding-agent skill: cloudmail skill install'
 fi
 
 # Get started right away when someone is at a terminal: `cloudmail init` asks for an invite link
@@ -274,18 +274,17 @@ run_init() {
 
 echo
 if run_init; then
-  echo
-  echo "$skill_note"
+  [[ -z $skill_note ]] || { echo; echo "$skill_note"; }
   echo "Run \`cloudmail init\` again any time. Updates arrive with the rest of the system: omarchy update (or pacman -Syu elsewhere)"
 else
-  cat <<EOT
+  cat <<'EOT'
 Done. Get started (asks for an invite link, or your own domains):
   cloudmail init
 Or straight to one:
   cloudmail connect <invite link>             # someone invited you
   cloudmail setup you@yourdomain.com          # your own domains, on your Cloudflare account
-AI agents: \`cloudmail init --json\` says what's set up and what to run next.
-$skill_note
-Updates arrive with the rest of the system: omarchy update (or pacman -Syu elsewhere)
+AI agents: `cloudmail init --json` says what's set up and what to run next.
 EOT
+  [[ -z $skill_note ]] || printf '%s\n' "$skill_note"
+  echo 'Updates arrive with the rest of the system: omarchy update (or pacman -Syu elsewhere)'
 fi

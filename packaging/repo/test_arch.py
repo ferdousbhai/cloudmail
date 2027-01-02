@@ -21,7 +21,7 @@ def executable(path, content):
 
 
 class InstallerTests(unittest.TestCase):
-    def run_installer(self, arch, earlier=False, with_skill=False, skill_refused=False, omarchy=True, pin_release=False):
+    def run_installer(self, arch, earlier=False, with_skill=False, skill_refused=False, omarchy=True, pin_release=False, installed_skill=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / 'bin'
@@ -33,6 +33,9 @@ class InstallerTests(unittest.TestCase):
             home = root / 'home'
             hook = home / '.config/omarchy/hooks/pre-refresh-pacman.d'
             hook.mkdir(parents=True)
+            if installed_skill:
+                (home / '.agents/skills/cloudmail').mkdir(parents=True)
+                (home / '.agents/skills/cloudmail/SKILL.md').write_text('# cloudmail skill\n')
             (hook / 'cloudmail').write_text('old hook')
             if earlier:
                 (home / '.local/bin').mkdir(parents=True)
@@ -110,7 +113,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual('The agent skill was not installed. To see why: cloudmail skill install\n' in result.stdout, skill_refused)
             else:
                 self.assertNotIn('cloudmail skill install', calls)
-                self.assertIn('Optional coding-agent skill: cloudmail skill install\n', result.stdout)
+                (self.assertNotIn if installed_skill else self.assertIn)('Optional coding-agent skill: cloudmail skill install\n', result.stdout)
             self.assertTrue((hook / repo).exists())
             if earlier:
                 self.assertIn(f"rm {home}/.local/bin/cloudmail {home}/.local/bin/cmail\n", result.stdout)
@@ -135,6 +138,9 @@ class InstallerTests(unittest.TestCase):
     def test_a_skill_cloudmail_will_not_replace_is_said_and_stops_nothing(self):
         self.run_installer('x86_64', with_skill=True, skill_refused=True)
         self.run_installer('aarch64', with_skill=True, skill_refused=True)
+
+    def test_installed_skill_skips_opt_in_hint(self):
+        self.run_installer('x86_64', installed_skill=True)
 
     def test_nothing_in_the_installer_pipes_a_download_into_a_shell(self):
         for script in ('packaging/repo/install.sh', 'install.sh'):
