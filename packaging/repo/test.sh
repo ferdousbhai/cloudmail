@@ -20,7 +20,10 @@ hash_of() { sed -n '/^# --- add_signed_repo (shared) ---$/,/^# --- end add_signe
 # refuses a pin that is not what its version published.
 pkg_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)"
 semver_gt() {
-  local IFS=. a=($1) b=($2) i
+  local -a a b
+  local IFS=. i
+  read -ra a <<< "$1"
+  read -ra b <<< "$2"
   for ((i = 0; i < 3; i++)); do
     (( 10#${a[i]:-0} > 10#${b[i]:-0} )) && return 0
     (( 10#${a[i]:-0} < 10#${b[i]:-0} )) && return 1
